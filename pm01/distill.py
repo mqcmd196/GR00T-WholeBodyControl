@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 
-def train():
+def train(teacher_checkpoint=None):
     from types import SimpleNamespace
     import torch
     import numpy as np
@@ -42,7 +42,7 @@ def train():
     env_cfg.robot.actions_dim = raw.action_space.shape[-1]
     teacher = build(False, env_cfg)
     teacher.load_state_dict(
-        torch.load(WORK / "teacher/last.pt", weights_only=True, map_location="cpu")["policy"]
+        torch.load(teacher_checkpoint or WORK / "teacher/last.pt", weights_only=True, map_location="cpu")["policy"]
     )
     teacher = teacher.requires_grad_(False).to("cuda").eval()
     student = build(True, env_cfg)
@@ -87,12 +87,17 @@ def train():
 
 
 if __name__ == "__main__":
+    import argparse
     import traceback
     from isaaclab.app import AppLauncher
 
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--teacher", type=Path, help="Fixed teacher checkpoint for this stage")
+    args, kit_args = parser.parse_known_args()
+    sys.argv[1:] = kit_args
     app = AppLauncher(headless=True)
     try:
-        train()
+        train(args.teacher)
     except BaseException:
         traceback.print_exc()
         sys.stderr.flush()

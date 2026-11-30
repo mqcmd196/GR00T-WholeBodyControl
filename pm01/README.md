@@ -70,6 +70,15 @@ python -m pm01.extend_teacher --work "$WORK" --from-continuation "$EXT" \
   --out "$EXT_24K" --updates 24000 --keep-every 6000
 ```
 
+With the same training data, the 18,000- and 24,000-update teachers completed 361 and 387 of the 612 SDK trials. Walking completions rose to 36 and 46 out of 96, and new-subject completions to 308 and 319 out of 432. Other LAFAN completions were 17 and 22 out of 84, against 20 at 12,000 updates. Both teachers passed the registered validation criteria. The 24,000-update teacher ranked first. [18,000 updates](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/p26a8wwk) · [24,000 updates](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/fkgulkid)
+
+To measure how much of this improvement transfers to SONIC, start a student from the original projected G1 weights with the new teacher. The following command reuses the original data, seed, environment count and student update budget. It saves the fixed teacher, student checkpoints, input hashes and W&B run information under `STUDENT_OUT`. Use a new directory outside `WORK`.
+
+```bash
+python -m pm01.distill_from_teacher --work "$WORK" --teacher "$EXT_24K/update-24000.pt" --out "$STUDENT_OUT"
+python -m pm01.teacher_validation --work "$WORK" --student-checkpoint "$STUDENT_OUT/last.pt" --out "$STUDENT_OUT/sdk.json" --workers 4
+```
+
 ## Control the simulated PM01
 
 Set `WORK` to your own completed run. Select the eager checkpoint for the simulator tools. If you used an external SDK cache, set `PM01_SDK` to the same directory.
