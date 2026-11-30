@@ -166,6 +166,10 @@ def run(args):
         from pm01.all_modes import run as all_modes
 
         all_modes(args)
+    if args.speed_teacher:
+        from pm01.speed_pipeline import run as speed_pipeline
+
+        speed_pipeline(args)
 
 
 def main():
@@ -182,6 +186,16 @@ def main():
     p.add_argument("--backend", choices=("isaac", "sdk"), default="isaac")
     p.add_argument("--envs", type=int)
     p.add_argument("--features", choices=("robot", "all"), default="robot")
+    p.add_argument(
+        "--speed-teacher",
+        action="store_true",
+        help="Also build and score a velocity teacher from the released EngineAI walking policy",
+    )
+    p.add_argument(
+        "--native-gait",
+        type=Path,
+        help="Optional SDK checkout containing the official MNN gait and configs",
+    )
     p.add_argument("--smpl-dir", type=Path, help="BONES SMPL-24 recordings paired with the G1 CSVs")
     p.add_argument("--planner", type=Path, help="Local copy of public planner_sonic.onnx")
     p.add_argument("--workers", type=int, default=2)

@@ -88,10 +88,39 @@ def main():
         ) as run,
     ):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if (a.out / "progress.json").exists():
-            p.error("Use a fresh output directory")
+        recipe = {
+            str(k): native_speed.sha(path)
+            for k, path in {
+                "bootstrap": Path(__file__),
+                "plant": Path(native_speed.__file__),
+                "scene": a.sdk / "assets/resource/pm01_edu.xml",
+                "model": a.gait / "assets/config/pm01_edu/rl_lab/policies/pm01_amp_walk.mnn",
+                "controls": a.gait / "assets/config/pm01_edu/rl_lab/default.yaml",
+            }.items()
+        }
+        plan = a.out / "recipe.json"
+        if plan.exists() and json.loads(plan.read_text()) != recipe:
+            raise ValueError("The velocity recipe or its inputs changed. Use a different --out.")
+        plan.write_text(json.dumps(recipe, indent=2) + "\n")
+        complete = a.out / "complete.json"
+        if (
+            complete.is_file()
+            and (a.out / "selected.npy").is_file()
+            and json.loads(complete.read_text())["weights_sha256"]
+            == native_speed.sha(a.out / "selected.npy")
+        ):
+            return
         trace = []
         for stage, generations in enumerate((16, 48, 32), 1):
+            weights_file = a.out / f"stage_{stage}.npy"
+            receipt = a.out / f"stage_{stage}.json"
+            if receipt.is_file() and weights_file.is_file():
+                saved = json.loads(receipt.read_text())
+                if saved["sha256"] != native_speed.sha(weights_file):
+                    raise ValueError("Velocity stage weight checksum mismatch")
+                warm = np.load(weights_file, allow_pickle=False)
+                trace.extend(saved["trace"])
+                continue
             rng = np.random.default_rng(20261128 + stage)
             if stage == 3:
                 validation = [
@@ -169,7 +198,17 @@ def main():
                     stage > 1 and gen == 16 and not kept
                 ):
                     break
-            np.save(a.out / f"stage_{stage}.npy", warm)
+            np.save(weights_file, warm)
+            tmp = receipt.with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps(
+                    dict(
+                        sha256=native_speed.sha(weights_file),
+                        trace=[r for r in trace if r["stage"] == stage],
+                    )
+                )
+            )
+            tmp.replace(receipt)
         np.save(a.out / "selected.npy", warm)
         selected = native_speed.sha(a.out / "selected.npy")
         (a.out / "complete.json").write_text(
