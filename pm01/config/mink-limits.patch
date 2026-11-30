@@ -32,7 +32,7 @@ index b68bfdc..c3ce26a 100644
              )
              self.configuration.integrate_inplace(vel2, dt)
              next_error = self.error2()
-@@ -208,7 +211,8 @@ class GeneralMotionRetargeting:
+@@ -208,6 +211,7 @@ class GeneralMotionRetargeting:
                  # Solve the IK problem with the second task
                  dt = self.configuration.model.opt.timestep
                  vel2 = mink.solve_ik(
@@ -41,4 +41,3 @@ index b68bfdc..c3ce26a 100644
 +                    damping=self.damping, limits=self.ik_limits
                  )
                  self.configuration.integrate_inplace(vel2, dt)
-                 
