@@ -117,7 +117,7 @@ python -m pm01.speed_pipeline --work /scratch/pm01-speed --sdk /opt/engineai-sdk
   --workers 8
 ```
 
-The SDK must provide the serial PM01 EDU model. If its walking MNN is absent, the command fetches the pinned public gait configuration. For an offline cache, pass `--native-gait /opt/engineai-native-sdk`. Rerun with the same work directory to use completed stages whose input and weight hashes match. The selected native weights are in `speed_teacher/prior/selected.npy`. The twelve validation and twelve additional initial-state/delay/damping outcomes are in `speed_teacher/validation.json`. The robot must stay upright for ten seconds while satisfying both measured speed thresholds. The SONIC student has a separate evaluation on its own physical rollouts.
+The SDK must provide the serial PM01 EDU model. If its walking MNN is absent, the command fetches the pinned public gait configuration. For an offline cache, pass `--native-gait /opt/engineai-native-sdk`. Rerun with the same work directory to use completed stages whose input and weight hashes match. The initial native weights are in `speed_teacher/prior/selected.npy` on a fresh run. If a previous bootstrap used different inputs, the new prior gets its own directory. The pipeline records both `bootstrap_dir` and the selected delayed `teacher_dir` in `speed_teacher/teacher_selection.json`. The twelve validation and twelve additional initial-state/delay/damping outcomes are in `speed_teacher/validation.json`. The robot must stay upright for ten seconds while satisfying both measured speed thresholds. The SONIC student has a separate evaluation on its own physical rollouts.
 
 Rebuilding the native speed teacher from the public walking policy reproduced all three selected residual matrices byte for byte. On four fresh initial states crossed with 0/20/40 ms delay and two damping profiles, the fixed compensated teacher met the sustained speed criterion in 6/12 validation and 7/12 additional conditions. Both the selected weights and the entire condition table are available in W&B. [Rebuilt prior](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/bev6lt84) · [Fresh physical rollouts](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/k8fqsgmr)
 
@@ -134,6 +134,33 @@ Many running trials lost foot tracking during the final five control ticks of th
 On all twelve validation references, `--split validation` reproduced the original clamped controller's 72 outcomes, including failure time and measured speeds. With the continuing preview it completed 71/72 trials and met the combined speed and completion criterion in 45/72. By delay, the speed scores were 1/24 at 0 ms, 22/24 at 20 ms and 22/24 at 40 ms. Measured speed during seconds 3–9 stayed identical in each pair. The continuing reference prevented late tracking failures, while zero-delay speed remains a separate limitation. The twelve references come from two validation initial states. [Complete paired validation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/61equ54c)
 
 At zero transport delay, the native teacher also passed 4/4 training conditions when its joint targets were converted to the SONIC drive gains and held for 20 ms. On two starts crossed with both damping settings, the resulting median speed ranged from 2.15 to 2.18 m/s with zero clipped action targets. The teacher still observes the robot at 100 Hz. `python -m pm01.native_action_fit --help` trains the SONIC decoder's twelve leg-output rows on these 50 Hz actions and evaluates the resulting SONIC policy on held-out running and walking trials. [Action-rate comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pecb9cje)
+
+With 6,840 teacher-labeled frames, the leg-output fit raised the original finite-reference running score from 12/72 to 17/72. Standing-start completions held at 18/18 and reference-start completions fell from 42/48 to 41/48. The general SONIC controller remains selected. [Running](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/w94lwevj) · [Retention](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/5f0vu11f)
+
+With a continuing running reference the fitted decoder met the speed and completion criterion in 51/72 trials (general controller 45/72). At 0 ms, speed passes rose from 1/24 to 7/24 while completions fell from 23/24 to 10/24. The twelve recordings use two held-out initial states. [Matched continuing-reference evaluation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/jecj497s)
+
+### Run, brake and hold in the EDU simulator
+
+The speed pipeline measures a commanded stop after evaluating the running student. It uses the parent controller if the student misses its running or retention criterion. Each invocation measures the current SDK and records the controller hash and results in `speed_teacher/teacher_selection.json`. To repeat the measurement separately, set `TEACHER` to the selected delayed native teacher directory and `POLICY` to the SONIC checkpoint.
+
+```bash
+python -m pm01.run_stop --work "$WORK" --sdk "$SDK" --gait "$NATIVE_GAIT" \
+  --teacher "$TEACHER" --policy "$POLICY" --split validation --out "$WORK/run-stop.json"
+```
+
+The native teacher generates a forward run and ramps the command to zero during seconds 9–11. A separate SONIC rollout tracks the resulting reference for 14 seconds. The running criterion uses forward speed during seconds 3–9. During seconds 12–14, the hold requires mean horizontal speed at most 0.15 m/s and excursion from the starting position at most 0.20 m. The trial also records incomplete or rejected references. The following are results for the general controller on two validation starts under both damping settings.
+
+| Command delay | Completed 14 s | Met running speed | Held stop | Met both |
+| --- | ---: | ---: | ---: | ---: |
+| 0 ms | 4/4 | 0/4 | 4/4 | 0/4 |
+| 20 ms | 4/4 | 4/4 | 4/4 | 4/4 |
+| 40 ms | 4/4 | 4/4 | 0/4 | 0/4 |
+
+The native teacher itself met both criteria on one of the two validation starts at 20 ms with SDK damping. A separate reference generator (`--hold position`) fed horizontal displacement after braking back into its velocity command. The SONIC combined score rose from 6/12 to 7/12 on the training starts and fell from 4/12 to 2/12 on validation. The default uses the zero-speed command. [Default stop](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/ce3pekyr) · [Position feedback](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/lwsq39bx)
+
+On eight additional validation starts (`--split validation-extra`), six planned SONIC trials had no complete reference because the teacher fell on one start. Of 48 planned conditions, SONIC completed 39, held the stop in six, and met both running and stopping thresholds in one. At 20 ms it reached running speed on 13 of the 14 executed trials and held the stop twice. The native teacher itself met both thresholds on one of eight starts. [All eight starts](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/bb860hvh)
+
+As a training diagnostic, `--hold supported` latches the last loaded joint targets when both feet touch down and horizontal root speed drops below 0.20 m/s. In the native simulator the default met the combined criterion on 4/8 training starts and this static joint hold on 0/8. The latched targets lost balance after double support. [Native braking diagnostic](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/8qbmdmyq)
 
 Fitting the three-tracker encoder on all 5,897 paired BONES training clips (566,112 frames) raised mean validation tracking time from 3.85 to 4.00 seconds. The parent completed 19/96 cases and the candidate completed 18/96. The simulator bundle retains the parent adapter. [Three-tracker comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/zfl272ru)
 

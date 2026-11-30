@@ -142,6 +142,10 @@ class VelocityTeacher:
         steer=False,
         stride=None,
         feedback=None,
+        *,
+        target_speed=None,
+        lateral_speed=None,
+        residual_scale=1.0,
     ):
         m = self.model
         state, forecast = gait.data, gait.forecast
@@ -161,12 +165,18 @@ class VelocityTeacher:
             if not buf:
                 buf.extend([value.copy()] * 14)
             buf.append(value.copy())
-        goal = min((tick + (len(queue) if predict else 0)) / 200, 1.0) * 2.2
+        goal = (
+            min((tick + (len(queue) if predict else 0)) / 200, 1.0) * 2.2
+            if target_speed is None
+            else target_speed
+        )
         # The official walking policy takes yaw rate and lateral speed commands.
         # Correct heading and lateral drift in the original world-forward task.
         yaw = np.arctan2(observed.xmat[self.base, 3], observed.xmat[self.base, 0])
         turn = np.clip(-1.4 * yaw, -0.55, 0.55) if steer else 0.0
         lateral = np.clip(-0.45 * observed.qpos[1], -0.18, 0.18) if steer else 0.0
+        if lateral_speed is not None:
+            lateral = lateral_speed
         obs = (
             np.concatenate(
                 [np.asarray(h).ravel() for h in hist] + [[min(goal, cap), lateral, turn]]
@@ -197,7 +207,7 @@ class VelocityTeacher:
         ]
         target = self.neutral.copy()
         target[:23] += prev * self.scale
-        adjustment = 0.35 * np.tanh(self.residual @ features.clip(-2, 2))
+        adjustment = residual_scale * (0.35 * np.tanh(self.residual @ features.clip(-2, 2)))
         target[:12] += adjustment
         if gait.bootstrap_cost is not None:
             gait.bootstrap_cost += float(np.mean(adjustment**2))

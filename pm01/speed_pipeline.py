@@ -20,6 +20,7 @@ def run(args):
 
 
 def _run(args):
+    from pm01.bootstrap_velocity import input_recipe
     from pm01.paths import SDK, WORK, digest, read, write
 
     gait = Path(args.native_gait).resolve() if args.native_gait else SDK
@@ -50,6 +51,10 @@ def _run(args):
     if args.no_wandb:
         opts.append("--no-wandb")
     bank = root / "prior"
+    prior_recipe = input_recipe(SDK, gait)
+    if (bank / "recipe.json").is_file() and read(bank / "recipe.json") != prior_recipe:
+        prior_key = hashlib.sha256(json.dumps(prior_recipe, sort_keys=True).encode()).hexdigest()[:16]
+        bank = root / ("prior-" + prior_key)
     subprocess.run(
         [sys.executable, "-m", "pm01.bootstrap_velocity", *opts, "--out", str(bank)], check=True
     )
@@ -145,6 +150,7 @@ def _run(args):
     ):
         raise ValueError("Invalid delayed teacher checkpoint")
     state = dict(
+        bootstrap_dir=bank.name,
         teacher_dir=fit.name,
         teacher_sha256=accepted["selected_sha256"],
         teacher_passed=accepted["eligible"],
@@ -249,6 +255,50 @@ def _run(args):
         student_wandb=report["wandb"],
     )
     write(root / "teacher_selection.json", state)
+    evaluated_policy = student / "last.pt" if report["on_motion_validation"] else Path(policy)
+    stop = student / "run_stop_validation.json"
+    state["run_stop_validation"] = evaluate_controller_stop(
+        student_work, SDK, gait, fit, evaluated_policy, stop, shared
+    )
+    state["run_stop_validation"]["result"] = str(stop.relative_to(root))
+    write(root / "teacher_selection.json", state)
+
+
+def evaluate_controller_stop(work, sdk, gait, teacher, policy, output, shared):
+    from pm01.paths import digest, read
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pm01.run_stop",
+            "--work",
+            str(work),
+            "--sdk",
+            str(sdk),
+            "--gait",
+            str(gait),
+            "--teacher",
+            str(teacher),
+            "--policy",
+            str(policy),
+            "--split",
+            "validation",
+            "--out",
+            str(output),
+            *shared,
+        ],
+        check=True,
+    )
+    result = read(output)
+    if result["policy"] != digest(policy) or result["teacher"] != digest(teacher / "selected.npy"):
+        raise ValueError("Stop evaluation differs from the selected teacher or SONIC policy")
+    return dict(
+        sha256=digest(output),
+        policy_sha256=result["policy"],
+        summary=result["summary"],
+        wandb=result["wandb"],
+    )
 
 
 def main():

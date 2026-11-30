@@ -342,12 +342,13 @@ def with_standing_start(sim, ref, body_names):
     return values
 
 
-def simulate(sdk, cfg, actor, ref, ticks, *, steps=None):
+def simulate(sdk, cfg, actor, ref, ticks, *, steps=None, record_root=False):
     terms = cfg.manager_env.terminations
     assert (
         terms.anchor_pos.params.threshold_adaptive and terms.ee_body_pos.params.threshold_adaptive
     )
     data = sdk.init(ref)
+    root_xy = [data.qpos[:2].copy()] if record_root else None
     hist = [deque(maxlen=10) for _ in range(5)]
     fifo = deque([data.qpos[sdk.q].copy() for _ in range(ticks)])
     previous = np.zeros(24)
@@ -366,6 +367,8 @@ def simulate(sdk, cfg, actor, ref, ticks, *, steps=None):
         )
         assert np.isfinite(previous).all()
         advance(sdk, data, previous, fifo)
+        if record_root:
+            root_xy.append(data.qpos[:2].copy())
         speeds.append(data.qvel[:2].copy())
         measured = sdk.errors(data, ref, t)
         reasons = []
@@ -389,12 +392,15 @@ def simulate(sdk, cfg, actor, ref, ticks, *, steps=None):
                 floor_contacts=sorted(bodies),
             )
             break
-    return dict(
+    result = dict(
         velocity_xy_m_s=np.asarray(speeds).tolist(),
         completed=failure is None,
         survival_s=(t + 1) * 0.02,
         first_failure=failure,
     )
+    if record_root:
+        result["root_xy_m"] = np.asarray(root_xy).tolist()
+    return result
 
 
 def standing_motion(item, key):

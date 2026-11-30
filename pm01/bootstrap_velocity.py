@@ -81,6 +81,21 @@ def evaluate(pool, w, conditions):
     )
 
 
+def input_recipe(sdk, gait):
+    config = gait / "assets/config/pm01_edu"
+    files = {
+        "bootstrap": Path(__file__),
+        "plant": Path(native_speed.__file__),
+        "scene": sdk / "assets/resource/pm01_edu.xml",
+        "model": config / "rl_lab/policies/pm01_amp_walk.mnn",
+        "controls": config / "rl_lab/default.yaml",
+        "joints": config / "model/default.yaml",
+        "stand": config / "pd_stand/robot.yaml",
+        "drive": sdk / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml",
+    }
+    return {name: native_speed.sha(path) for name, path in files.items()}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for k in ("sdk", "gait", "out"):
@@ -108,16 +123,7 @@ def main():
         ) as run,
     ):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        recipe = {
-            str(k): native_speed.sha(path)
-            for k, path in {
-                "bootstrap": Path(__file__),
-                "plant": Path(native_speed.__file__),
-                "scene": a.sdk / "assets/resource/pm01_edu.xml",
-                "model": a.gait / "assets/config/pm01_edu/rl_lab/policies/pm01_amp_walk.mnn",
-                "controls": a.gait / "assets/config/pm01_edu/rl_lab/default.yaml",
-            }.items()
-        }
+        recipe = input_recipe(a.sdk, a.gait)
         plan = a.out / "recipe.json"
         if plan.exists() and json.loads(plan.read_text()) != recipe:
             raise ValueError("The velocity recipe or its inputs changed. Use a different --out.")
