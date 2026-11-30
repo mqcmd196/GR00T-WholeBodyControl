@@ -19,18 +19,23 @@ def simulate(task):
     seed, delay, profile = condition
     ctl = native_speed.teacher
     ctl.residual = w
-    if not reward:
-        return ctl.measure((seed, delay, profile, False, 1.0, 0.0))
     state = ctl.start(seed, delay)
-    state.bootstrap_cost = 0.0
+    state.bootstrap_cost = 0.0 if reward else None
     kd = ctl.kd if profile == "nominal" else ctl.kd.clip(*ctl.clamp)
     total = 0.0
-    for tick in range(700):
+    end = 700 if reward else 1000
+    positions = []
+    for tick in range(end + 1):
+        if not reward and 300 <= tick <= 900 and tick % 2 == 0:
+            positions.append(float(state.data.qpos[0]))
         imu = Rotation.from_quat(state.data.sensor("imu_quaternion").data, scalar_first=True)
         gravity = imu.inv().apply([0.0, 0.0, -1.0])
-        if state.data.qpos[2] < 0.48 or gravity[2] > -0.7:
+        fallen = state.data.qpos[2] < 0.48 or gravity[2] > -0.7
+        if fallen or tick == end:
             break
         ctl.step(state, tick, kd, False, 1.0, 0.0, False)
+        if not reward:
+            continue
         goal = min(tick / 200, 1.0) * 2.2
         vx, vy = state.data.qvel[:2]
         total += (
@@ -39,6 +44,21 @@ def simulate(task):
             + 0.05 * (-gravity[2])
             - 0.10 * min(abs(vy), 1.0)
             - 0.08 * min(abs(imu.as_euler("zyx")[0]), 1.0)
+        )
+    if not reward:
+        # The training objective samples root position at 50 Hz. Use the same
+        # differences before ranking mirrored perturbations at each generation.
+        speeds = np.diff(positions) * 50
+        valid = len(speeds) == 300
+        median = float(np.median(speeds)) if valid else None
+        decile = float(np.quantile(speeds, 0.1)) if valid else None
+        return dict(
+            completed=not fallen,
+            seconds=tick * 0.01,
+            mean_mps=float(speeds.mean()) if valid else None,
+            median_mps=median,
+            p10_mps=decile,
+            fast=bool(not fallen and valid and median >= 2 and decile >= 1.7),
         )
     return total / 700 - 0.1 * state.bootstrap_cost / max(1, round(state.data.time * 100))
 
@@ -121,7 +141,7 @@ def main():
                 warm = np.load(weights_file, allow_pickle=False)
                 trace.extend(saved["trace"])
                 continue
-            rng = np.random.default_rng(20261128 + stage)
+            rng = np.random.default_rng((20261129, 20261130, 20261201)[stage - 1])
             if stage == 3:
                 validation = [
                     (seed, d, k) for seed in (71001, 71002) for k in profiles for d in (0, 20)
