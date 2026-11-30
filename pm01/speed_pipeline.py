@@ -6,9 +6,20 @@ import sys
 import tempfile
 import json
 import hashlib
+import fcntl
 
 
 def run(args):
+    from pm01.paths import WORK
+
+    root = WORK / "speed_teacher"
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / "pipeline.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _run(args)
+
+
+def _run(args):
     from pm01.paths import SDK, WORK, digest, read, write
 
     gait = Path(args.native_gait).resolve() if args.native_gait else SDK
@@ -88,6 +99,7 @@ def run(args):
 
     # A completed fit is reused only if its source and bootstrapped parent match.
     signature = dict(
+        bootstrap_recipe=digest(bank / "recipe.json"),
         parent=sha,
         fit=digest(Path(__file__).with_name("train_gait_feedback.py")),
         plant=evaluation_recipe["plant"],
@@ -199,7 +211,13 @@ def run(args):
     write(root / "teacher_selection.json", state)
     if len(valid_seeds) < 4:
         return
-    student = root / ("student-" + bank_key + "-" + digest(policy)[:12])
+    student_inputs = [bank_key, digest(policy), digest(retention)]
+    student_inputs.extend(
+        digest(Path(__file__).with_name(n + ".py"))
+        for n in ("native_student", "running", "sdk_training", "evaluate", "plant")
+    )
+    student_key = hashlib.sha256(json.dumps(student_inputs).encode()).hexdigest()[:16]
+    student = root / ("student-" + student_key)
     if not (student / "student_validation.json").is_file():
         subprocess.run(
             [

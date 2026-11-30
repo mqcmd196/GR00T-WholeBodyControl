@@ -86,7 +86,10 @@ def run(a):
     def rank(rows):
         return sum(r["completed"] for r in rows), float(np.mean([r["survival_s"] for r in rows]))
 
-    retained = all(
+    sufficient_coverage = len(sample) == 8 and {"walk2_subject4_00", "walk2_subject4_01"}.issubset(
+        sample
+    )
+    retained = sufficient_coverage and all(
         rank([r for r in scores["candidate"] if (r["start"] == "official_stand") == standing])
         >= rank([r for r in scores["parent"] if (r["start"] == "official_stand") == standing])
         for standing in {r["start"] == "official_stand" for r in scores["parent"]}
@@ -104,6 +107,7 @@ def run(a):
             dict(
                 running=outcome["passed"],
                 reliable_validation_seeds=sorted(starts(reliable)),
+                retention_coverage_complete=sufficient_coverage,
                 both_retained=retained,
                 retention=scores,
                 on_motion_validation=len(starts(reliable)) >= 2 and retained,
