@@ -16,10 +16,10 @@ def run(args):
     counts = (2,2,2) if args.profile=='smoke' else (48000,8000,6000)
     counts = dict(zip(STAGES[1:4],counts))
     counts.update({s:getattr(args,s+'_updates') for s in counts if getattr(args,s+'_updates') is not None})
-    num_envs = args.envs or (32 if args.profile=='smoke' else 1024)
+    num_envs = args.envs or (2 if args.backend=='sdk' else 32 if args.profile=='smoke' else 1024)
     if min(*counts.values(),num_envs,args.workers,args.save_every)<1:
         raise ValueError('Training sizes must be positive')
-    spec = dict(profile=args.profile,updates=counts,num_envs=num_envs,seed=args.seed,
+    spec = dict(profile=args.profile,backend=args.backend,updates=counts,num_envs=num_envs,seed=args.seed,
                 motion_index=digest(CONFIG/'motions.tsv'),g1_sha256=G1_SHA,
                 training_config=digest(CONFIG/'training.yaml'),student_config=digest(CONFIG/'student.yaml'))
     recipe = WORK/'recipe.json'
@@ -68,13 +68,22 @@ def run(args):
             OmegaConf.save(cfg,out/'train.yaml')
             cmd = (['-m','pm01.distill'] if stage=='distill' else
                    ['-m','pm01.ppo'])
-            subprocess.run([sys.executable,*cmd],cwd=REPO,check=True)
+            if args.backend=='sdk':
+                from pm01.sdk_training import train
+                train(stage,total,num_envs,out,group,args.project,not args.no_wandb,args.seed,args.save_every)
+            else:
+                subprocess.run([sys.executable,*cmd],cwd=REPO,check=True)
         if not ckpt.exists() or not marker.exists() or read(marker)['updates']!=total:
             raise RuntimeError(f'{stage} exited without its expected checkpoint and completion record')
         if args.through==stage:
             return
     from pm01.validation import finish
-    finish(WORK,group,args.project,args.no_wandb)
+    evaluation=WORK/'evaluation'
+    if not (evaluation/'complete.json').exists() or not (evaluation/'pm01.pt').exists():
+        finish(WORK,group,args.project,args.no_wandb)
+    if args.features=='all':
+        from pm01.all_modes import run as all_modes
+        all_modes(args)
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -87,7 +96,11 @@ def main():
     p.add_argument('--gmr-source',type=str)
     p.add_argument('--profile',choices=('smoke','full'),default='full')
     p.add_argument('--through',choices=STAGES,default='evaluate')
+    p.add_argument('--backend',choices=('isaac','sdk'),default='isaac')
     p.add_argument('--envs',type=int)
+    p.add_argument('--features',choices=('robot','all'),default='robot')
+    p.add_argument('--smpl-dir',type=Path,help='BONES SMPL-24 recordings paired with the G1 CSVs')
+    p.add_argument('--planner',type=Path,help='Local copy of public planner_sonic.onnx')
     p.add_argument('--workers',type=int,default=2)
     p.add_argument('--seed',type=int,default=20261120)
     p.add_argument('--save-every',type=int,default=100)
@@ -96,6 +109,8 @@ def main():
     for stage in STAGES[1:4]:
         p.add_argument('--'+stage+'-updates',type=int)
     a = p.parse_args()
+    if a.features=='all' and a.smpl_dir is None:
+        p.error('--features all needs --smpl-dir pointing to the released paired BONES SMPL data')
     a.work = a.work.resolve()
     a.work.mkdir(parents=True,exist_ok=True)
     os.environ['PM01_WORK'] = str(a.work)

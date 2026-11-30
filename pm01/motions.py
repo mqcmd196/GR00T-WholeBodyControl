@@ -166,7 +166,12 @@ def prepare(bones, archive, profile, workers):
             report = results[key]
             if not report['accepted']:
                 continue
-            clips[key] = joblib.load(DATA/'clips'/(key+'.pkl'))
+            clip = joblib.load(DATA/'clips'/(key+'.pkl'))
+            if profile=='full' and split=='validation' and row['source'].endswith('.csv'):
+                if len(clip['dof'])<500:
+                    raise ValueError(f'Validation window is too short: {key}')
+                clip = {k:v[:500].copy() if isinstance(v,np.ndarray) else v for k,v in clip.items()}
+            clips[key] = clip
             manifest.append(dict(row, weight=float(row['weight'])))
         if not clips:
             raise ValueError(f'No accepted clips in {split}; see data/clips/*.json')

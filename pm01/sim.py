@@ -48,7 +48,10 @@ def run(args):
             packet = vr_from_g1(load_csv(args.csv,names)[0],g)
         else:
             raise ValueError('Provide tracker packet NPZ, SMPL recording, or virtual VR source CSV')
-        if abs(len(packet['root_wxyz'])-len(ref['dof_pos']))>2:
+        n = len(ref['dof_pos'])
+        if n==500 and len(packet['root_wxyz'])>=n:
+            packet = {k:v[:n] for k,v in packet.items()}
+        elif abs(len(packet['root_wxyz'])-n)>2:
             raise ValueError('Input and scoring trajectory durations differ')
         control = ModeController(actor,args.mode)
         if args.adapter:
