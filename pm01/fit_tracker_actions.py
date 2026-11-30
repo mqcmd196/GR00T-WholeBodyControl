@@ -51,7 +51,9 @@ def train(args):
         raise ValueError("Tracker adapter belongs to a different robot controller")
     actor = load_actor(args.policy)
     student = ModeController(actor, "headset").eval()
-    student.encoder.load_state_dict(ck["encoder"])
+    student.load_adapter(ck)
+    if args.robot_context and student.context is None:
+        student.enable_proprioception()
     cfg = settings()
     sdk = SDKWalk(cfg)
     nominal = sdk.kd.copy()
@@ -123,7 +125,8 @@ def train(args):
                     run.log(dict(clips=i + 1, samples=len(examples)))
         x, prop, action = [torch.cat(c).to(args.device) for c in zip(*examples, strict=True)]
         student.to(args.device)
-        opt = torch.optim.AdamW(student.encoder.parameters(), lr=args.lr)
+        trained = student.context if student.context is not None else student.encoder
+        opt = torch.optim.AdamW(trained.parameters(), lr=args.lr)
         for update in range(args.steps):
             idx = torch.randint(len(x), (min(128, len(x)),), device=x.device)
             predicted = student(x[idx], prop[idx])
@@ -132,14 +135,15 @@ def train(args):
                 raise FloatingPointError("Nonfinite imitation loss")
             opt.zero_grad()
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(student.encoder.parameters(), 1, error_if_nonfinite=True)
+            torch.nn.utils.clip_grad_norm_(trained.parameters(), 1, error_if_nonfinite=True)
             opt.step()
             if (update + 1) % 50 == 0:
                 run.log(dict(update=update + 1, action_loss=float(loss.detach())))
         tmp = args.output.with_suffix(".tmp")
-        torch.save(
-            dict(controller=sha, mode="headset", encoder=student.encoder.cpu().state_dict()), tmp
-        )
+        payload = dict(controller=sha, mode="headset", encoder=student.encoder.cpu().state_dict())
+        if student.context is not None:
+            payload["context"] = student.context.cpu().state_dict()
+        torch.save(payload, tmp)
         tmp.replace(args.output)
         write(
             args.output.with_suffix(".json"),
@@ -147,6 +151,7 @@ def train(args):
                 controller=sha,
                 adapter=digest(args.output),
                 parent=digest(args.adapter),
+                uses_robot_context=student.context is not None,
                 steps=args.steps,
                 frames=len(x),
                 rollouts=rollouts,
@@ -160,6 +165,11 @@ def main():
     for name in ("work", "adapter", "library", "bones", "policy", "output"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--sdk", type=Path)
+    p.add_argument(
+        "--robot-context",
+        action="store_true",
+        help="Keep the tracker encoder fixed and learn a correction using measured robot state",
+    )
     p.add_argument("--clips", type=int, default=96)
     p.add_argument("--steps", type=int, default=800)
     p.add_argument("--seed", type=int, default=30417)

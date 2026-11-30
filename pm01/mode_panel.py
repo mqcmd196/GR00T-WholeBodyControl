@@ -46,14 +46,19 @@ def run(a):
     controllers = {"robot": robot}
     if not a.tracker_only:
         for mode, path in [("smpl", a.smpl_adapter), ("vr", a.vr_adapter)]:
+            if a.smpl_stream_only and mode != "smpl":
+                continue
             for label in ("public", "aligned"):
                 ctl = ModeController(controllers["robot"], mode)
                 if label == "aligned":
                     ck = torch.load(path, map_location="cpu", weights_only=True)
                     if ck["mode"] != mode or ck["controller"] != policy_sha:
                         raise ValueError("Mismatched adapter")
-                    ctl.encoder.load_state_dict(ck["encoder"])
+                    ctl.load_adapter(ck)
                 controllers[mode + "_" + label] = ctl.eval()
+    if a.smpl_stream_only:
+        smpl = controllers["smpl_aligned"]
+        controllers = {"smpl_aligned": smpl, "smpl_hold": smpl, "smpl_predict": smpl}
     planner = None
     if a.headset or a.headset_only:
         from pm01.planner import Planner
@@ -73,7 +78,7 @@ def run(a):
             checkpoint = torch.load(path, map_location="cpu", weights_only=True)
             if checkpoint["mode"] != "headset" or checkpoint["controller"] != policy_sha:
                 raise ValueError("Headset adapter does not match the robot controller")
-            controller.encoder.load_state_dict(checkpoint["encoder"])
+            controller.load_adapter(checkpoint)
             controllers[name] = controller.eval()
     clipdict = {r["key"]: data[r["key"]] for r in rows}
     with tempfile.TemporaryDirectory() as tmp:
@@ -111,6 +116,12 @@ def run(a):
                     elif abs(len(joint) - n) > 2:
                         raise ValueError(f"Unpaired robot and SMPL motion: {key}")
                     packets["smpl"] = dict(local_joints=joint, root_wxyz=root)
+                    if a.smpl_stream_only:
+                        from pm01.smpl_stream import recording as smpl_recording
+
+                        pose = joblib.load(recording_path)["pose_aa"][:n]
+                        for method in ("hold", "predict"):
+                            packets["smpl_" + method] = smpl_recording(pose, method)
                 else:
                     missing_smpl.append(key)
             if a.tracker_adapter:
@@ -124,15 +135,13 @@ def run(a):
             for name, ctl in controllers.items():
                 if name.startswith("smpl") and "smpl" not in packets:
                     continue
-                agent = (
-                    ctl
-                    if name == "robot"
-                    else Replay(
-                        ctl,
-                        name.split("_")[0],
-                        packets[name if name == "vr_headset" else name.split("_")[0]],
-                    )
-                )
+                if name == "robot":
+                    agent = ctl
+                elif name in ("smpl_hold", "smpl_predict"):
+                    agent = Replay(ctl, "smpl_stream", packets[name])
+                else:
+                    mode = name.split("_")[0]
+                    agent = Replay(ctl, mode, packets[name if name == "vr_headset" else mode])
                 for damping, kd in [("nominal", nominal), ("sdk", nominal.clip(*clamp))]:
                     sdk.kd = kd
                     for delay in (0, 20, 40):
@@ -211,6 +220,11 @@ def main():
     p.add_argument("--tracker-adapter", type=Path)
     p.add_argument("--tracker-only", action="store_true")
     p.add_argument(
+        "--smpl-stream-only",
+        action="store_true",
+        help="Compare two single-frame SMPL methods with true pose lookahead",
+    )
+    p.add_argument(
         "--headset",
         action="store_true",
         help="Also score causal headset-only input with planned leg motion",
@@ -236,7 +250,13 @@ def main():
         p.error("--tracker-only requires --tracker-adapter")
     if a.tracker_only and (a.headset or a.headset_only):
         p.error("Choose either --tracker-only or the planner headset panel")
-    if not a.tracker_only and not all((a.smpl_dir, a.smpl_adapter, a.vr_adapter)):
+    if a.smpl_stream_only and (a.tracker_only or a.tracker_adapter or a.headset or a.headset_only):
+        p.error("--smpl-stream-only requires an SMPL-only panel")
+    if a.smpl_stream_only and not (a.smpl_dir and a.smpl_adapter):
+        p.error("The SMPL stream panel requires --smpl-dir and --smpl-adapter")
+    if not (a.tracker_only or a.smpl_stream_only) and not all(
+        (a.smpl_dir, a.smpl_adapter, a.vr_adapter)
+    ):
         p.error("Multimodal evaluation requires --smpl-dir, --smpl-adapter and --vr-adapter")
     if a.tracker_baseline and not a.tracker_adapter:
         p.error("--tracker-baseline requires --tracker-adapter")

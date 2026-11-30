@@ -68,7 +68,7 @@ def run(args):
 
             if weights["mode"] != args.mode or weights["controller"] != digest(args.policy):
                 raise ValueError("Mode adapter belongs to a different policy or modality")
-            control.encoder.load_state_dict(weights["encoder"])
+            control.load_adapter(weights)
         actor = Replay(control.eval(), args.mode, packet)
     cases = []
     nominal = sdk.kd.copy()

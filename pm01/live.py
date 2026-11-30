@@ -29,7 +29,7 @@ def play(args, output):
         ck = torch.load(args.adapter, map_location="cpu", weights_only=True)
         if ck["mode"] != args.mode or ck["controller"] != digest(args.policy):
             raise ValueError("Adapter was trained for a different controller")
-        actor.encoder.load_state_dict(ck["encoder"])
+        actor.load_adapter(ck)
     from pm01.vr_legs import HeadsetControl
     from pm01.planner import Planner
 
@@ -72,6 +72,7 @@ def play(args, output):
             command = (0.0, 0.0)
 
         start_time = None
+        previous_smpl = None
         for line in sys.stdin:
             if args.realtime:
                 if start_time is None:
@@ -106,7 +107,17 @@ def play(args, output):
 
                 pose = np.asarray(packet["pose_aa"])
                 if pose.shape in ((72,), (24, 3)):
-                    pose = np.repeat(pose.reshape(1, 72), 10, axis=0)
+                    from pm01.smpl_stream import preview
+
+                    measured = pose.reshape(1, 72)
+                    pose = preview(
+                        measured,
+                        measured if previous_smpl is None else previous_smpl,
+                        args.smpl_preview,
+                    )[0]
+                    previous_smpl = measured
+                else:
+                    previous_smpl = pose.reshape(-1, 72)[:1]
                 joints, quat = smpl_axis_angle(pose)
                 x = smpl_features(joints, quat, base, packet.get("wrist"))
             else:
@@ -195,6 +206,12 @@ def main():
         type=float,
         default=1.0,
         help="Tracking-space scale for the learned headset input",
+    )
+    p.add_argument(
+        "--smpl-preview",
+        choices=("hold", "predict"),
+        default="hold",
+        help="Build the 10-frame horizon for a single incoming SMPL pose",
     )
     p.add_argument("--adapter", type=Path)
     p.add_argument("--viewer", action="store_true", help="Show the live simulated PM01 in MuJoCo")

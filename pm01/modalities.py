@@ -98,6 +98,8 @@ class ModeController(nn.Module):
     def __init__(self, actor, mode):
         super().__init__()
         self.actor = actor.requires_grad_(False).eval()
+        self.context = None
+        self.mode = mode
         if mode == "headset":
             self.encoder = nn.Sequential(
                 nn.Linear(310, 512),
@@ -123,8 +125,32 @@ class ModeController(nn.Module):
                 layers.append(nn.SiLU())
         self.encoder = nn.Sequential(*layers)
 
+    def enable_proprioception(self):
+        if self.mode != "headset":
+            raise ValueError("State conditioning requires a three-tracker controller")
+        self.context = nn.Sequential(
+            nn.Linear(64 + 78, 256), nn.LayerNorm(256), nn.SiLU(), nn.Linear(256, 64)
+        )
+        nn.init.zeros_(self.context[-1].weight)
+        nn.init.zeros_(self.context[-1].bias)
+        self.encoder.requires_grad_(False)
+
+    def load_adapter(self, checkpoint):
+        self.encoder.load_state_dict(checkpoint["encoder"])
+        if "context" in checkpoint:
+            self.enable_proprioception()
+            self.context.load_state_dict(checkpoint["context"])
+
     def forward(self, features, proprio):
-        latent = self.encoder(features).reshape(-1, 2, 32)
+        latent = self.encoder(features)
+        if self.context is not None:
+            # Last sample from each of the five SDK history channels, in training order.
+            p = proprio.reshape(-1, 780)
+            measured = torch.cat(
+                (p[:, 27:30], p[:, 246:270], p[:, 486:510] * 0.1, p[:, 726:750], p[:, -3:]), dim=1
+            )
+            latent = latent + self.context(torch.cat((latent, measured), dim=1))
+        latent = latent.reshape(-1, 2, 32)
         tokens, _ = self.actor.actor_module.quantizer(latent)
         return self.actor.actor_module.forward_with_external_tokens(
             {"actor_obs": proprio.reshape(-1, 1, 780)}, tokens
@@ -153,7 +179,9 @@ class Replay:
             return self.controller(features, obs["actor_obs"])
         i = min(t, len(p["root_wxyz"]) - 1)
         root = data.xquat[sdk.base]
-        if self.mode == "smpl":
+        if self.mode == "smpl_stream":
+            x = smpl_features(p["local_joints"][i], p["root_wxyz"][i], root)
+        elif self.mode == "smpl":
             f = np.minimum(i + np.arange(10), len(p["root_wxyz"]) - 1)
             x = smpl_features(
                 p["local_joints"][f],

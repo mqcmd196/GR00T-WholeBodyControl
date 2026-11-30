@@ -59,6 +59,7 @@ class VelocityTeacher:
         ]
         self.ranges = m.actuator_ctrlrange[self.act].T
         self.floor = m.geom("floor").id
+        self.base = m.body("LINK_BASE").id
         self.foot_bodies = [m.body("LINK_FOOT_" + side).id for side in "LR"]
         self.feet = [
             i for i in range(m.ngeom) if m.geom_bodyid[i] in self.foot_bodies and m.geom_contype[i]
@@ -74,7 +75,17 @@ class VelocityTeacher:
             mujoco.mj_step(self.model, state)
         mujoco.mj_forward(self.model, state)
 
-    def measure(self, condition):
+    def support(self, state):
+        bodies = set()
+        for contact in state.contact:
+            if contact.dist <= 0 and self.floor in (contact.geom1, contact.geom2):
+                other = contact.geom2 if self.floor == contact.geom1 else contact.geom1
+                body = self.model.geom_bodyid[other]
+                if body in self.foot_bodies:
+                    bodies.add(body)
+        return bodies
+
+    def measure(self, condition, *, stride=None, trajectory=None, compensate=False, steer=False):
         seed, delay, profile, predict, cap, push = condition
         m = self.model
         state, forecast = mujoco.MjData(m), mujoco.MjData(m)
@@ -94,6 +105,8 @@ class VelocityTeacher:
         hist = [deque(maxlen=15) for _ in range(5)]
         prev = np.zeros(23)
         forward = []
+        flight = []
+        poses = [state.qpos.copy()] if trajectory is not None else None
         for tick in range(1000):
             observed = state
             if predict and queue:
@@ -111,8 +124,15 @@ class VelocityTeacher:
                     buf.extend([value.copy()] * 14)
                 buf.append(value.copy())
             goal = min((tick + (len(queue) if predict else 0)) / 200, 1.0) * 2.2
+            # The official walking policy takes yaw rate and lateral speed commands.
+            # Correct heading and lateral drift in the original world-forward task.
+            yaw = np.arctan2(observed.xmat[self.base, 3], observed.xmat[self.base, 0])
+            turn = np.clip(-1.4 * yaw, -0.55, 0.55) if steer else 0.0
+            lateral = np.clip(-0.45 * observed.qpos[1], -0.18, 0.18) if steer else 0.0
             obs = (
-                np.concatenate([np.asarray(h).ravel() for h in hist] + [[min(goal, cap), 0, 0]])
+                np.concatenate(
+                    [np.asarray(h).ravel() for h in hist] + [[min(goal, cap), lateral, turn]]
+                )
                 .astype("f")
                 .reshape(1, -1)
             )
@@ -140,20 +160,33 @@ class VelocityTeacher:
             target = self.neutral.copy()
             target[:23] += prev * self.scale
             target[:12] += 0.35 * np.tanh(self.residual @ features.clip(-2, 2))
-            if push:
+            if push or stride is not None:
+                contacts = self.support(observed)
+                error = np.clip(goal - local[0], 0, 1)
                 for side, body in enumerate(self.foot_bodies):
-                    touching = any(
-                        c.dist <= 0
-                        and self.floor in (c.geom1, c.geom2)
-                        and body in m.geom_bodyid[[c.geom1, c.geom2]]
-                        for c in observed.contact
-                    )
-                    if touching:
-                        target[side * 6 + 4] += push * np.clip(goal - local[0], 0, 1)
+                    leg = side * 6
+                    if body in contacts:
+                        target[leg + 4] += push * error
+                    if stride is not None:
+                        # At full command, independently adjust the sagittal hip excursion
+                        # and knee target of the supporting and advancing leg.
+                        stance = body in contacts
+                        ramp = goal / 2.2
+                        hip, knee = stride[:2] if stance else stride[2:]
+                        target[leg] += ramp * hip * (target[leg] - self.neutral[leg])
+                        target[leg + 3] += ramp * knee
+            if compensate:
+                # Match the nominal drive torque at the predicted joint velocity via a
+                # position command. Keep the SDK damping and actuator saturation active.
+                target += ((damping - self.kd) * observed.qvel[self.dq] / self.kp).clip(-0.25, 0.25)
             queue.append(target)
             start = state.qpos[0]
             self.advance(state, queue.popleft(), damping)
             forward.append(float(state.qpos[0] - start) * 100)
+            if 300 <= tick < 900:
+                flight.append(not self.support(state))
+            if poses is not None and tick % 2 == 1:
+                poses.append(state.qpos.copy())
             if not np.isfinite(state.qpos).all():
                 raise FloatingPointError("Nonfinite simulation")
             if state.qpos[2] < 0.48 or state.xmat[m.body("LINK_BASE").id, 8] < 0.7:
@@ -171,7 +204,12 @@ class VelocityTeacher:
             and state.qpos[2] >= 0.48
             and state.xmat[m.body("LINK_BASE").id, 8] >= 0.7
         )
+        if trajectory is not None:
+            np.save(trajectory, np.array(poses))
         return dict(
+            no_foot_contact_fraction=float(np.mean(flight)) if flight else None,
+            compensate=compensate,
+            steer=steer,
             seed=seed,
             delay_ms=delay,
             profile=profile,
