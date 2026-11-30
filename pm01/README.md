@@ -169,6 +169,8 @@ python -m pm01.recorded_braking --work "$WORK" --data "$WORK/data" \
   --policy "$POLICY" --out "$WORK/recorded-braking.json"
 ```
 
+The training split contained 14 qualifying recordings from seven people among 627 named motion clips. Two also met the speed thresholds along the robot’s instantaneous body-forward axis. All 14 converted references preserved the travel and stopping criteria. In the 84 physical rollouts the general controller completed 54, passed the stationary hold in 47 and reached the recorded travel-speed criterion in zero. [Recorded braking trials and directions](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/upul6x0b)
+
 Fitting the three-tracker encoder on all 5,897 paired BONES training clips (566,112 frames) raised mean validation tracking time from 3.85 to 4.00 seconds. The parent completed 19/96 cases and the candidate completed 18/96. The simulator bundle retains the parent adapter. [Three-tracker comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/zfl272ru)
 
 ### Calibrated hand position during VR locomotion
