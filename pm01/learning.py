@@ -2,11 +2,13 @@
 
 import os
 from pathlib import Path
+
 import torch
 from transformers import TrainerCallback
+
 from gear_sonic.trl.trainer.ppo_trainer_aux_loss import TRLAuxLossPPOTrainer
-from pm01.paths import DATA, WORK, read, write
 from pm01.delay import TargetDelay
+from pm01.paths import DATA, WORK, read, write
 
 
 def save(path, payload):
@@ -128,6 +130,12 @@ class StageCallback(TrainerCallback):
         step = self.offset + state.global_step
         if step % int(os.environ["PM01_SAVE_EVERY"]) == 0:
             self.persist(step, kw, "last.pt")
+            keep = int(os.environ.get("PM01_KEEP_EVERY", "0"))
+            if keep and step % keep == 0:
+                # persist() replaces last.pt atomically. Its previous inode stays immutable.
+                snapshot = self.out / f"update-{step}.pt"
+                if not snapshot.exists():
+                    os.link(self.out / "last.pt", snapshot)
         write(self.out / "progress.json", dict(updates=step))
         if state.global_step >= state.max_steps:
             self.on_train_end(args, state, control, **kw)

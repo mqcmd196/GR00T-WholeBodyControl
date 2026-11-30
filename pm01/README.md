@@ -31,6 +31,28 @@ python -m pm01 --work /scratch/pm01-smoke --profile smoke --features all \
 - **Isaac physics** assigns alternating environments to the nominal or SDK-clamped drive damping profile and uses SDK passive joint viscosity in half. The initialization reads the values back from PhysX.
 - **Evaluation** uses held-out subjects, 0/20/40 ms command delays and two damping configurations. The per-clip results include completion, survival and first failure. Check `evaluation/complete.json`, `evaluation/results.json`, the robot-reference TorchScript export `evaluation/pm01.pt`, and `modes/complete.json`. W&B links and hashes are in the stage receipts. Independent test data are reserved for final assessment.
 
+### Measured full-corpus run
+
+A fresh run from public G1 weights and original recordings finished retargeting, teacher training, SONIC distillation, PPO, controller export and input-mode evaluation in 5 h 48 min 45 s on one GB200. It used 6,024 training clips, 86 validation clips, 1,024 environments and a shortened schedule of 4,000 / 1,200 / 600 updates. Two standing-start training clips were missing in this run. The current motion index includes both source recordings. The standard 48,000 / 8,000 / 6,000 schedule has a different compute budget.
+
+| SDK validation completions | All 612 trials | BONES, new subjects (432) | LAFAN walking (96) | Other LAFAN (84) |
+| --- | ---: | ---: | ---: | ---: |
+| Established PM01 controller | 439 | 362 | 59 | 18 |
+| Direct-reference teacher at 4,000 updates | 252 | 236 | 3 | 13 |
+| SONIC after distillation | 246 | 236 | 1 | 9 |
+| SONIC after PPO | 227 | 221 | 0 | 6 |
+
+The recipe selected the distilled checkpoint for export. The established controller remains the general simulation policy. On the 64-clip input-mode panel the new controller completed 207/372 trials with aligned SMPL, 193/384 with aligned VR and reference legs, and 45/384 using only three tracked poses and their history. The planner’s 0.8 m/s command finished 3/6 trials. All six 2.2 m/s trials ended within 0.6 s. [Robot-reference comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/s1m83un1) · [Teacher comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/8p0hmg9q) · [Input modes](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pqne1pfj)
+
+To measure how much of a performance gap is already present in the teacher, run the direct teacher on the exact validation cases used to choose between the students. The following example continues the same Isaac teacher from 4,000 to 12,000 cumulative updates and retains its 8,000-update checkpoint. `WORK` is the original recipe output and `EXT` is a separate output directory. Use the original SDK and description paths in `PM01_SDK` and `PM01_DESCRIPTION` if the source run used external caches. The continued teacher restores its actor, critic, Adam state and scheduler and starts fresh simulator episodes.
+
+```bash
+python -m pm01.teacher_validation --work "$WORK" --out "$WORK/teacher-sdk.json" --workers 4
+python -m pm01.extend_teacher --work "$WORK" --out "$EXT" --updates 12000 --keep-every 4000
+python -m pm01.teacher_validation --work "$WORK" --checkpoint "$EXT/update-8000.pt" --out "$EXT/sdk-8000.json" --workers 4
+python -m pm01.teacher_validation --work "$WORK" --checkpoint "$EXT/last.pt" --out "$EXT/sdk-12000.json" --workers 4
+```
+
 ## Control the simulated PM01
 
 Set `WORK` to your own completed run. Select the eager checkpoint for the simulator tools. If you used an external SDK cache, set `PM01_SDK` to the same directory.
