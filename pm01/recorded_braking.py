@@ -46,6 +46,11 @@ def main():
     for name in ("work", "data", "policy", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--project", default="GEAR_SONIC_PM01_EDU")
+    parser.add_argument(
+        "--direct-teacher",
+        action="store_true",
+        help="Evaluate the PM01 reference teacher before SONIC distillation",
+    )
     parser.add_argument("--no-wandb", action="store_true")
     args = parser.parse_args()
     os.environ["PM01_WORK"] = str(args.work.resolve())
@@ -59,7 +64,8 @@ def main():
     torch.set_num_threads(1)
     cfg = settings()
     sdk = SDKWalk(cfg)
-    controller = load_actor(args.policy)
+    controller = load_actor(args.policy, student=not args.direct_teacher)
+    label = "Direct-reference teacher" if args.direct_teacher else "SONIC"
     nominal = sdk.kd.copy()
     clamp = OmegaConf.load(SDK / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml")
     sdk_gain = nominal.clip(*clamp.joint_override_converter_param.damping_clamp)
@@ -77,7 +83,7 @@ def main():
         wandb.init(
             project=args.project,
             group=os.getenv("PM01_GROUP"),
-            name="SONIC braking on recorded training motion",
+            name=f"{label} braking on recorded training motion",
             dir=str(args.out.parent),
             mode="disabled" if args.no_wandb else "online",
         ) as wb,
@@ -121,6 +127,10 @@ def main():
             k: sum(r[k] for r in cases)
             for k in ("fast", "completed", "stopped", "fast_and_stopped")
         }
+        coverage = dict(
+            speed_window_measured=sum(r["median_mps"] is not None for r in cases),
+            hold_window_measured=sum(r["hold_mean_speed_mps"] is not None for r in cases),
+        )
         write(
             args.out,
             dict(
@@ -128,14 +138,17 @@ def main():
                 manifest_sha256=digest(manifest),
                 named_clips=len(matches),
                 policy=digest(args.policy),
+                controller=label,
                 selected=inputs,
                 cases=cases,
                 summary=counts,
+                measurement_coverage=coverage,
                 wandb=wb.url,
             ),
         )
         if not args.no_wandb:
             wb.summary.update(counts)
+            wb.summary.update(coverage)
             wb.save(str(args.out.resolve()), base_path=str(args.out.parent.resolve()), policy="now")
 
 

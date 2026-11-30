@@ -157,11 +157,11 @@ class ModeController(nn.Module):
         ).reshape(-1, 24)
 
 
-def load_actor(path):
+def load_actor(path, *, student=True):
     from pm01.models import build
 
     state = torch.load(Path(path), map_location="cpu", weights_only=True, mmap=True)
-    actor = build(True)
+    actor = build(student)
     actor.load_state_dict(
         state["policy"] if "policy" in state else state["policy_state_dict"], strict=True
     )
