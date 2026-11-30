@@ -1,6 +1,7 @@
 """Rebuild named, subject-disjoint 50 Hz reference libraries from the original recordings."""
 
 import csv
+from functools import cache
 from concurrent.futures import ProcessPoolExecutor
 import sys
 import zipfile
@@ -121,6 +122,13 @@ def lafan_clip(record):
     return motion_item(solve_frames(g, targets, 50), g.model, 50)
 
 
+@cache
+def bones_converter():
+    # The process pool gives each worker its own MuJoCo data and IK configuration.
+    # convert() resets the warm start and all targets for every incoming clip.
+    return Retargeter()
+
+
 def convert(args):
     record, bones, conversion = args
     key = record["key"]
@@ -136,7 +144,7 @@ def convert(args):
         if old.get("provenance") == provenance and old["accepted"] and digest(dst) == old["sha256"]:
             return key, old
     if source.endswith(".csv"):
-        converter = Retargeter()
+        converter = bones_converter()
         q, _ = load_csv(path, converter.gnames)
         item, report = converter.convert(q)
     else:
@@ -156,8 +164,11 @@ def prepare(bones, archive, profile, workers, keys=None):
     sys.path.insert(0, str(GMR))
     with (CONFIG / "motions.tsv").open() as f:
         records = list(csv.DictReader(f, delimiter="\t"))
+    index = {r["key"]: r for r in records}
     if keys is not None:
-        records = [r for r in records if r["key"] in keys]
+        selected = set(keys)
+        selected.update(index[k]["source"] for k in keys if int(index[k]["start_frame"]) == -1)
+        records = [r for r in records if r["key"] in selected]
     if profile == "smoke":
         # Independent actors, the same real CSV/IK path and physics as the full job.
         groups = [
@@ -231,7 +242,7 @@ def prepare(bones, archive, profile, workers, keys=None):
         clips = {}
         for row in (r for r in records if r["split"] == split):
             key = row["key"]
-            if key not in results:
+            if key not in results or (keys is not None and key not in keys):
                 continue
             report = results[key]
             if not report["accepted"]:
@@ -245,24 +256,35 @@ def prepare(bones, archive, profile, workers, keys=None):
                 }
             clips[key] = clip
             manifest.append(dict(row, weight=float(row["weight"])))
-        if not clips:
-            raise ValueError(f"No accepted clips in {split}; see data/clips/*.json")
         if split == "train":
             for row in (r for r in records if int(r["start_frame"]) == -1):
                 parent = row["source"]
-                if parent not in clips:
+                source = index[parent]
+                if (
+                    source["split"] not in ("train", "source")
+                    or source["subject"] != row["subject"]
+                ):
+                    raise ValueError("Standing reference crosses the training split: " + parent)
+                if not results[parent]["accepted"]:
                     results[row["key"]] = dict(
                         accepted=False, rejection_reasons=["parent motion rejected"]
                     )
                 else:
                     from pm01.evaluate import standing_motion
 
-                    start = standing_motion(clips[parent], parent)
+                    item = (
+                        clips[parent]
+                        if parent in clips
+                        else joblib.load(DATA / "clips" / (parent + ".pkl"))
+                    )
+                    start = standing_motion(item, parent)
                     report = MotionAudit().check(start)
                     results[row["key"]] = report
                     if report["accepted"]:
                         clips[row["key"]] = start
                         manifest.append(dict(row, weight=float(row["weight"])))
+        if not clips:
+            raise ValueError(f"No accepted clips in {split}; see data/clips/*.json")
         joblib.dump(clips, DATA / (split + ".pkl"))
         del clips
     train_people = {r["subject"] for r in manifest if r["split"] == "train"}

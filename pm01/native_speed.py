@@ -3,6 +3,7 @@
 import argparse
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -17,6 +18,31 @@ import yaml
 def sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+@dataclass
+class GaitState:
+    data: mujoco.MjData
+    forecast: mujoco.MjData
+    queue: deque
+    history: list
+    previous: np.ndarray
+    filtered_speed: float = 0.0
+    integral: float = 0.0
+    bootstrap_cost: float | None = None
+
+    def fork(self, model):
+        data = mujoco.MjData(model)
+        mujoco.mj_copyData(data, model, self.data)
+        # Queue/history arrays are never mutated after insertion.
+        return replace(
+            self,
+            data=data,
+            forecast=mujoco.MjData(model),
+            queue=self.queue.copy(),
+            history=[h.copy() for h in self.history],
+            previous=self.previous.copy(),
+        )
 
 
 class VelocityTeacher:
@@ -85,19 +111,7 @@ class VelocityTeacher:
                     bodies.add(body)
         return bodies
 
-    def measure(
-        self,
-        condition,
-        *,
-        stride=None,
-        feedback=None,
-        trajectory=None,
-        compensate=False,
-        steer=False,
-        ticks=1000,
-        speed_window=(300, 900),
-    ):
-        seed, delay, profile, predict, cap, push = condition
+    def start(self, seed, delay):
         m = self.model
         state, forecast = mujoco.MjData(m), mujoco.MjData(m)
         rng = np.random.default_rng(seed)
@@ -111,12 +125,148 @@ class VelocityTeacher:
             mujoco.mj_geomDistance(m, state, self.floor, g, 2.0, None) for g in self.feet
         )
         mujoco.mj_forward(m, state)
-        damping = self.kd if profile == "nominal" else self.kd.clip(*self.clamp)
         queue = deque([state.qpos[self.q].copy() for _ in range(delay // 10)])
         hist = [deque(maxlen=15) for _ in range(5)]
         prev = np.zeros(23)
-        filtered_speed = 0.0
-        integral = 0.0
+        return GaitState(state, forecast, queue, hist, prev)
+
+    def step(
+        self,
+        gait,
+        tick,
+        damping,
+        predict,
+        cap,
+        push,
+        compensate,
+        steer=False,
+        stride=None,
+        feedback=None,
+    ):
+        m = self.model
+        state, forecast = gait.data, gait.forecast
+        hist, prev, queue = gait.history, gait.previous, gait.queue
+        observed = state
+        if predict and queue:
+            mujoco.mj_copyData(forecast, m, state)
+            for queued in queue:
+                self.advance(forecast, queued, damping)
+            observed = forecast
+        imu = Rotation.from_quat(observed.sensor("imu_quaternion").data, scalar_first=True)
+        gravity = imu.inv().apply([0, 0, -1])
+        omega = observed.sensor("imu_angular_velocity").data
+        pos = (observed.qpos[self.q] - self.neutral)[:23]
+        vel = observed.qvel[self.dq][:23]
+        for buf, value in zip(hist, (pos, vel, prev, omega, gravity), strict=True):
+            if not buf:
+                buf.extend([value.copy()] * 14)
+            buf.append(value.copy())
+        goal = min((tick + (len(queue) if predict else 0)) / 200, 1.0) * 2.2
+        # The official walking policy takes yaw rate and lateral speed commands.
+        # Correct heading and lateral drift in the original world-forward task.
+        yaw = np.arctan2(observed.xmat[self.base, 3], observed.xmat[self.base, 0])
+        turn = np.clip(-1.4 * yaw, -0.55, 0.55) if steer else 0.0
+        lateral = np.clip(-0.45 * observed.qpos[1], -0.18, 0.18) if steer else 0.0
+        obs = (
+            np.concatenate(
+                [np.asarray(h).ravel() for h in hist] + [[min(goal, cap), lateral, turn]]
+            )
+            .astype("f")
+            .reshape(1, -1)
+        )
+        M = self.runtime
+        self.input.copyFrom(
+            M.Tensor((1, 1128), M.Halide_Type_Float, obs, M.Tensor_DimensionType_Caffe)
+        )
+        if self.net.runSession(self.session) != 0:
+            raise RuntimeError("EngineAI policy failed")
+        prev = np.asarray(self.output.getData()).clip(
+            -self.config["action_clip"], self.config["action_clip"]
+        )
+        local = imu.inv().apply(observed.qvel[:3])
+        features = np.r_[
+            1.0,
+            (goal - local[0]) / 2,
+            local[1],
+            gravity[:2],
+            omega * 0.25,
+            pos[:12] * 2,
+            vel[:12] * 0.15,
+            prev[:12] * 0.4,
+            goal * 0.5,
+        ]
+        target = self.neutral.copy()
+        target[:23] += prev * self.scale
+        adjustment = 0.35 * np.tanh(self.residual @ features.clip(-2, 2))
+        target[:12] += adjustment
+        if gait.bootstrap_cost is not None:
+            gait.bootstrap_cost += float(np.mean(adjustment**2))
+        if feedback is not None:
+            gait.filtered_speed += 0.05 * (observed.qvel[0] - gait.filtered_speed)
+            gait.integral = np.clip(
+                0.99 * gait.integral + 0.01 * (2.3 - gait.filtered_speed), -1, 1
+            )
+        if push or stride is not None or feedback is not None:
+            contacts = self.support(observed)
+            error = np.clip(goal - local[0], 0, 1)
+            for side, body in enumerate(self.foot_bodies):
+                leg = side * 6
+                if body in contacts:
+                    target[leg + 4] += push * error
+                if feedback is not None and tick >= 170:
+                    # One mirrored controller acts on each leg in its local phase.
+                    phase = 1.0 if body in contacts else -1.0
+                    err = np.clip(2.3 - gait.filtered_speed, -1, 1)
+                    features = np.array(
+                        [
+                            1.0,
+                            phase,
+                            err,
+                            phase * err,
+                            gait.integral,
+                            gravity[0],
+                            np.clip(vel[leg] * 0.15, -1, 1),
+                            np.clip(vel[leg + 3] * 0.15, -1, 1),
+                        ]
+                    )
+                    correction = 0.18 * np.tanh(feedback @ features)
+                    strength = min(1.0, (tick - 170) / 60)
+                    target[[leg, leg + 3, leg + 4]] += strength * correction
+                if stride is not None:
+                    # At full command, independently adjust the sagittal hip excursion
+                    # and knee target of the supporting and advancing leg.
+                    stance = body in contacts
+                    ramp = goal / 2.2
+                    hip, knee = stride[:2] if stance else stride[2:]
+                    target[leg] += ramp * hip * (target[leg] - self.neutral[leg])
+                    target[leg + 3] += ramp * knee
+        if compensate:
+            # Match the nominal drive torque at the predicted joint velocity via a
+            # position command. Keep the SDK damping and actuator saturation active.
+            target += ((damping - self.kd) * observed.qvel[self.dq] / self.kp).clip(-0.25, 0.25)
+        queue.append(target)
+        start = state.qpos[0]
+        self.advance(state, queue.popleft(), damping)
+        gait.previous = prev
+        return float(state.qpos[0] - start) * 100
+
+    def measure(
+        self,
+        condition,
+        *,
+        stride=None,
+        feedback=None,
+        trajectory=None,
+        planner=None,
+        compensate=False,
+        steer=False,
+        ticks=1000,
+        speed_window=(300, 900),
+    ):
+        seed, delay, profile, predict, cap, push = condition
+        gait = self.start(seed, delay)
+        m, state = self.model, gait.data
+        damping = self.kd if profile == "nominal" else self.kd.clip(*self.clamp)
         forward = []
         flight = []
         poses = [state.qpos.copy()] if trajectory is not None else None
@@ -124,103 +274,13 @@ class VelocityTeacher:
         if not (0 <= start_tick < stop_tick <= ticks and (stop_tick - start_tick) % 2 == 0):
             raise ValueError("Invalid 50 Hz scoring window")
         for tick in range(ticks):
-            observed = state
-            if predict and queue:
-                mujoco.mj_copyData(forecast, m, state)
-                for queued in queue:
-                    self.advance(forecast, queued, damping)
-                observed = forecast
-            imu = Rotation.from_quat(observed.sensor("imu_quaternion").data, scalar_first=True)
-            gravity = imu.inv().apply([0, 0, -1])
-            omega = observed.sensor("imu_angular_velocity").data
-            pos = (observed.qpos[self.q] - self.neutral)[:23]
-            vel = observed.qvel[self.dq][:23]
-            for buf, value in zip(hist, (pos, vel, prev, omega, gravity), strict=True):
-                if not buf:
-                    buf.extend([value.copy()] * 14)
-                buf.append(value.copy())
-            goal = min((tick + (len(queue) if predict else 0)) / 200, 1.0) * 2.2
-            # The official walking policy takes yaw rate and lateral speed commands.
-            # Correct heading and lateral drift in the original world-forward task.
-            yaw = np.arctan2(observed.xmat[self.base, 3], observed.xmat[self.base, 0])
-            turn = np.clip(-1.4 * yaw, -0.55, 0.55) if steer else 0.0
-            lateral = np.clip(-0.45 * observed.qpos[1], -0.18, 0.18) if steer else 0.0
-            obs = (
-                np.concatenate(
-                    [np.asarray(h).ravel() for h in hist] + [[min(goal, cap), lateral, turn]]
+            if planner:
+                cap, push = planner.command(self, gait, tick, damping, cap, push)
+            forward.append(
+                self.step(
+                    gait, tick, damping, predict, cap, push, compensate, steer, stride, feedback
                 )
-                .astype("f")
-                .reshape(1, -1)
             )
-            M = self.runtime
-            self.input.copyFrom(
-                M.Tensor((1, 1128), M.Halide_Type_Float, obs, M.Tensor_DimensionType_Caffe)
-            )
-            if self.net.runSession(self.session) != 0:
-                raise RuntimeError("EngineAI policy failed")
-            prev = np.asarray(self.output.getData()).clip(
-                -self.config["action_clip"], self.config["action_clip"]
-            )
-            local = imu.inv().apply(observed.qvel[:3])
-            features = np.r_[
-                1.0,
-                (goal - local[0]) / 2,
-                local[1],
-                gravity[:2],
-                omega * 0.25,
-                pos[:12] * 2,
-                vel[:12] * 0.15,
-                prev[:12] * 0.4,
-                goal * 0.5,
-            ]
-            target = self.neutral.copy()
-            target[:23] += prev * self.scale
-            target[:12] += 0.35 * np.tanh(self.residual @ features.clip(-2, 2))
-            if feedback is not None:
-                filtered_speed += 0.05 * (observed.qvel[0] - filtered_speed)
-                integral = np.clip(0.99 * integral + 0.01 * (2.3 - filtered_speed), -1, 1)
-            if push or stride is not None or feedback is not None:
-                contacts = self.support(observed)
-                error = np.clip(goal - local[0], 0, 1)
-                for side, body in enumerate(self.foot_bodies):
-                    leg = side * 6
-                    if body in contacts:
-                        target[leg + 4] += push * error
-                    if feedback is not None and tick >= 170:
-                        # One mirrored controller acts on each leg in its local phase.
-                        phase = 1.0 if body in contacts else -1.0
-                        err = np.clip(2.3 - filtered_speed, -1, 1)
-                        features = np.array(
-                            [
-                                1.0,
-                                phase,
-                                err,
-                                phase * err,
-                                integral,
-                                gravity[0],
-                                np.clip(vel[leg] * 0.15, -1, 1),
-                                np.clip(vel[leg + 3] * 0.15, -1, 1),
-                            ]
-                        )
-                        correction = 0.18 * np.tanh(feedback @ features)
-                        strength = min(1.0, (tick - 170) / 60)
-                        target[[leg, leg + 3, leg + 4]] += strength * correction
-                    if stride is not None:
-                        # At full command, independently adjust the sagittal hip excursion
-                        # and knee target of the supporting and advancing leg.
-                        stance = body in contacts
-                        ramp = goal / 2.2
-                        hip, knee = stride[:2] if stance else stride[2:]
-                        target[leg] += ramp * hip * (target[leg] - self.neutral[leg])
-                        target[leg + 3] += ramp * knee
-            if compensate:
-                # Match the nominal drive torque at the predicted joint velocity via a
-                # position command. Keep the SDK damping and actuator saturation active.
-                target += ((damping - self.kd) * observed.qvel[self.dq] / self.kp).clip(-0.25, 0.25)
-            queue.append(target)
-            start = state.qpos[0]
-            self.advance(state, queue.popleft(), damping)
-            forward.append(float(state.qpos[0] - start) * 100)
             if start_tick <= tick < stop_tick:
                 flight.append(not self.support(state))
             if poses is not None and tick % 2 == 1:
@@ -256,6 +316,7 @@ class VelocityTeacher:
             stance_ankle_gain=push,
             seconds=len(forward) * 0.01,
             completed=bool(alive),
+            mean_mps=float(np.mean(speeds)) if valid else None,
             median_mps=median,
             p10_mps=decile,
             fast=bool(alive and median >= 2 and decile >= 1.7),
