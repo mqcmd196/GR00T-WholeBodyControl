@@ -342,7 +342,7 @@ def with_standing_start(sim, ref, body_names):
     return values
 
 
-def simulate(sdk, cfg, actor, ref, ticks):
+def simulate(sdk, cfg, actor, ref, ticks, *, steps=None):
     terms = cfg.manager_env.terminations
     assert (
         terms.anchor_pos.params.threshold_adaptive and terms.ee_body_pos.params.threshold_adaptive
@@ -355,7 +355,7 @@ def simulate(sdk, cfg, actor, ref, ticks):
     speeds = []
     failure = None
     floor = sdk.m.geom("floor").id
-    for t, z in enumerate(ref["root_pos_w"][:, 2]):
+    for t, z in enumerate(ref["root_pos_w"][:steps, 2]):
         ema = 0.9 * ema + 0.1 * float(z)
         obs = sdk.observations(data, ref, t, previous, hist)
         previous = (
