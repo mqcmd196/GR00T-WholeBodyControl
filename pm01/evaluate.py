@@ -11,6 +11,7 @@ from scipy.spatial.transform import Rotation, Slerp
 from omegaconf import OmegaConf
 from gear_sonic.utils.motion_lib.motion_lib_robot import MotionLibRobot
 from pm01.direct_teacher_observations import root_trajectory_features
+from pm01.plant import advance
 from pm01.paths import CONFIG, DATA, SDK, WORK, digest, read, write
 
 EE = ['LINK_ANKLE_ROLL_L','LINK_ANKLE_ROLL_R','LINK_ELBOW_YAW_L','LINK_ELBOW_YAW_R']
@@ -249,20 +250,12 @@ def simulate(sdk, cfg, actor, ref, ticks):
     speeds = []
     failure = None
     floor = sdk.m.geom('floor').id
-    limits = sdk.m.actuator_ctrlrange[sdk.act]
     for t,z in enumerate(ref['root_pos_w'][:,2]):
         ema = .9*ema + .1*float(z)
         obs = sdk.observations(data,ref,t,previous,hist)
         previous = (actor.at(obs, ref, t, data, sdk) if hasattr(actor, 'at') else actor(obs)).reshape(-1).numpy().clip(-20,20)
         assert np.isfinite(previous).all()
-        fifo.append(sdk.offset+sdk.scale*previous)
-        target = fifo.popleft()
-        for _ in range(10):
-            torque = sdk.kp*(target-data.qpos[sdk.q])-sdk.kd*data.qvel[sdk.dq]
-            data.ctrl[sdk.act] = torque.clip(limits[:,0],limits[:,1])
-            mujoco.mj_step(sdk.m,data)
-        mujoco.mj_forward(sdk.m,data)
-        assert np.isfinite(data.qpos).all() and np.isfinite(data.qvel).all()
+        advance(sdk,data,previous,fifo)
         speeds.append(data.qvel[:2].copy())
         measured = sdk.errors(data,ref,t)
         reasons = []

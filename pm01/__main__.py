@@ -67,7 +67,7 @@ def run(args):
                 cfg.algo.config.actor_learning_rate = 1e-5
             OmegaConf.save(cfg,out/'train.yaml')
             cmd = (['-m','pm01.distill'] if stage=='distill' else
-                   [str(REPO/'gear_sonic/train_agent_trl.py'),'--config-path',str(out),'--config-name','train'])
+                   ['-m','pm01.ppo'])
             subprocess.run([sys.executable,*cmd],cwd=REPO,check=True)
         if not ckpt.exists() or not marker.exists() or read(marker)['updates']!=total:
             raise RuntimeError(f'{stage} exited without its expected checkpoint and completion record')

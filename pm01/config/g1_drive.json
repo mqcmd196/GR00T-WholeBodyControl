@@ -1,0 +1,31 @@
+{
+  "source_sha256": "42f9b4394eb21512735da4b1ca78c2d0546c4221c7bdaf8b3a186d8dc5588ba9",
+  "action_scale": {
+    ".*_hip_yaw_joint": 0.5475464652142303,
+    ".*_hip_roll_joint": 0.3506614663788243,
+    ".*_hip_pitch_joint": 0.3506614663788243,
+    ".*_knee_joint": 0.3506614663788243,
+    ".*_ankle_pitch_joint": 0.43857731392336724,
+    ".*_ankle_roll_joint": 0.43857731392336724,
+    "waist_roll_joint": 0.43857731392336724,
+    "waist_pitch_joint": 0.43857731392336724,
+    "waist_yaw_joint": 0.5475464652142303,
+    ".*_shoulder_pitch_joint": 0.43857731392336724,
+    ".*_shoulder_roll_joint": 0.43857731392336724,
+    ".*_shoulder_yaw_joint": 0.43857731392336724,
+    ".*_elbow_joint": 0.43857731392336724,
+    ".*_wrist_roll_joint": 0.43857731392336724,
+    ".*_wrist_pitch_joint": 0.07450087032950714,
+    ".*_wrist_yaw_joint": 0.07450087032950714
+  },
+  "offset": {
+    ".*_hip_pitch_joint": -0.312,
+    ".*_knee_joint": 0.669,
+    ".*_ankle_pitch_joint": -0.363,
+    ".*_elbow_joint": 0.6,
+    "left_shoulder_roll_joint": 0.2,
+    "left_shoulder_pitch_joint": 0.2,
+    "right_shoulder_roll_joint": -0.2,
+    "right_shoulder_pitch_joint": 0.2
+  }
+}

@@ -18,12 +18,15 @@ def build(student):
 
 def project(student, interface):
     from gear_sonic.envs.env_utils.joint_utils import G1_ISAACLab_ORDER
-    from gear_sonic.envs.manager_env.robots.g1 import G1_CYLINDER_MODEL_12_DEX_CFG, G1_MODEL_12_ACTION_SCALE
+    from pm01.paths import REPO, digest, read
+    g1_cfg = read(CONFIG/"g1_drive.json")
+    if digest(REPO/"gear_sonic/envs/manager_env/robots/g1.py")!=g1_cfg["source_sha256"]:
+        raise ValueError("Update the G1 projection constants for this robot revision")
     from pm01.transfer_projection import make_maps, pattern_values
     import numpy as np
     g1 = G1_ISAACLab_ORDER
-    maps = make_maps(g1,list(interface.joint_names),pattern_values(G1_CYLINDER_MODEL_12_DEX_CFG.init_state.joint_pos,g1),
-                     np.asarray(interface.action_offset),pattern_values(G1_MODEL_12_ACTION_SCALE,g1),np.asarray(interface.action_scale))
+    maps = make_maps(g1,list(interface.joint_names),pattern_values(g1_cfg["offset"],g1),
+                     np.asarray(interface.action_offset),pattern_values(g1_cfg["action_scale"],g1),np.asarray(interface.action_scale))
     source = torch.load(ASSETS/'g1_policy.pt',weights_only=True,map_location='cpu',mmap=True)
     state = student.state_dict()
     enc = 'actor_module.encoders.g1.module.0.'
