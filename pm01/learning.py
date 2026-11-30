@@ -41,6 +41,11 @@ class StageCallback(TrainerCallback):
     def on_train_begin(self,args,state,control,**kw):
         self.out = Path(os.environ['PM01_STAGE_DIR'])
         setup_env(kw['env'],args.seed)
+        import wandb
+        self.run = wandb.init(project=os.environ['PM01_PROJECT'],group=os.environ['PM01_GROUP'],
+                              id=os.environ['PM01_GROUP']+'-'+os.environ['PM01_STAGE'],resume='allow',
+                              dir=str(self.out),name='pm01-'+os.environ['PM01_STAGE'],
+                              mode='online' if os.environ['PM01_WANDB']=='1' else 'disabled')
         self.offset = 0
         if (self.out/'last.pt').exists():
             p = torch.load(self.out/'last.pt',weights_only=True,map_location='cpu')
@@ -62,7 +67,12 @@ class StageCallback(TrainerCallback):
             self.persist(step,kw,'last.pt')
         write(self.out/'progress.json',dict(updates=step))
 
+    def on_log(self,args,state,control,logs=None,**kw):
+        if logs and hasattr(self,'run'):
+            self.run.log(dict(update=self.offset+state.global_step,**logs))
+
     def on_train_end(self,args,state,control,**kw):
         step = self.offset+state.global_step
         self.persist(step,kw,'last.pt')
-        write(self.out/'complete.json',dict(updates=step))
+        write(self.out/'complete.json',dict(updates=step,wandb_url=self.run.url))
+        self.run.finish()

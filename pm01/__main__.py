@@ -57,7 +57,9 @@ def run(args):
             cfg.algo.config.num_learning_iterations = total-saved
             cfg.num_envs = num_envs
             cfg.seed = args.seed
-            cfg.use_wandb = not args.no_wandb
+            cfg.use_wandb = (stage=='distill' and not args.no_wandb)
+            os.environ['PM01_WANDB'] = '0' if args.no_wandb else '1'
+            os.environ['PM01_PROJECT'] = args.project
             cfg.project_name = args.project
             cfg.wandb.wandb_group = group
             if stage=='finetune':
