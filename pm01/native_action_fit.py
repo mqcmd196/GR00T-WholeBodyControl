@@ -10,16 +10,19 @@ import tempfile
 import joblib
 import numpy as np
 import torch
+
 from pm01.native_action_clock import HeldActionTeacher
 
 
 class LabelTeacher(HeldActionTeacher):
-    def collect(self, ref, seed, damping):
+    def collect(self, ref, seed, damping, trajectory=None):
         self.ref = ref
         self.hist = [deque(maxlen=10) for _ in range(5)]
         self.previous = np.zeros(24)
         self.examples = []
-        result = self.measure((seed, 0, damping, True, 1.3, 0.12), compensate=True)
+        result = self.measure(
+            (seed, 0, damping, True, 1.3, 0.12), compensate=True, trajectory=trajectory
+        )
         return result, self.examples
 
     def advance(self, state, position, damping):
@@ -34,15 +37,20 @@ class LabelTeacher(HeldActionTeacher):
                 self.examples.append((obs, self.previous.copy()))
 
 
-def train(a, meta, train_keys, settings):
+def train(a, meta, train_keys, settings, matched=None):
     import wandb
+
     from pm01.evaluate import SDKWalk, build_references, settings as configuration
     from pm01.modalities import load_actor
     from pm01.paths import SDK, digest, write
     from pm01.sdk_training import save
 
     keys = sorted(k for k in train_keys if meta["cases"][k]["delay_ms"] == 0)
-    data = joblib.load(a.bank / "train.pkl")
+    if matched is None:
+        data = joblib.load(a.bank / "train.pkl")
+    else:
+        data = joblib.load(a.out / "held_train.pkl")
+        keys = matched["accepted"]
     cfg = configuration()
     sdk = SDKWalk(cfg)
     teacher = LabelTeacher(SDK, a.gait, a.teacher / "selected.npy", sdk)
@@ -56,17 +64,29 @@ def train(a, meta, train_keys, settings):
         refs = build_references(cfg, Path(tmp), {k: data[k] for k in keys})
     examples = []
     sources = {}
-    with wandb.init(
-        project=a.project,
-        group=os.getenv("PM01_GROUP"),
-        name="SONIC native leg action fit",
-        dir=str(a.out),
-        mode="disabled" if a.no_wandb else "online",
-    ) as wb:
+    with (
+        tempfile.TemporaryDirectory() as folder,
+        wandb.init(
+            project=a.project,
+            group=os.getenv("PM01_GROUP"),
+            name="SONIC matched 50 Hz reference and leg action fit"
+            if matched
+            else "SONIC native leg action fit",
+            dir=str(a.out),
+            mode="disabled" if a.no_wandb else "online",
+        ) as wb,
+    ):
         for key in keys:
             row = meta["cases"][key]
             sdk.kd = nominal if row["damping"] == "nominal" else nominal.clip(*teacher.clamp)
-            result, labeled = teacher.collect(refs[key], row["seed"], row["damping"])
+            trace = Path(folder) / "label_rollout.npy" if matched is not None else None
+            result, labeled = teacher.collect(
+                refs[key], row["seed"], row["damping"], trajectory=trace
+            )
+            if trace is not None and digest(trace) != matched["sources"][key]["pose_sha256"]:
+                raise ValueError(
+                    f"Reference and action labels came from different SDK trajectories: {key}"
+                )
             keep = result["fast"] and teacher.saturated == 0
             sources[key] = dict(accepted=keep, frames=len(labeled), rollout=result)
             if keep:
@@ -127,6 +147,12 @@ def train(a, meta, train_keys, settings):
         )
         write(a.out / "fit.json", receipt)
         if not a.no_wandb:
+            if matched is not None:
+                wb.save(
+                    str((a.out / "held_references.json").resolve()),
+                    base_path=str(a.out.resolve()),
+                    policy="now",
+                )
             wb.save(
                 str((a.out / "fit.json").resolve()), base_path=str(a.out.resolve()), policy="now"
             )
@@ -139,10 +165,22 @@ def main():
         p.add_argument("--" + k, type=Path, required=True)
     p.add_argument("--project", default="GEAR_SONIC_PM01_EDU")
     p.add_argument("--no-wandb", action="store_true")
+    p.add_argument(
+        "--matched-reference",
+        action="store_true",
+        help="Use the teacher's actual 50 Hz action trajectory for the future motion reference",
+    )
+    p.add_argument(
+        "--prepare-only",
+        action="store_true",
+        help="Build and check the matched reference bank, then exit",
+    )
     a = p.parse_args()
+    if a.prepare_only and not a.matched_reference:
+        p.error("--prepare-only requires --matched-reference")
     os.environ["PM01_WORK"] = str(a.work.resolve())
-    from pm01.paths import digest, read, write
     from pm01.native_student import reference_splits, validate_candidate
+    from pm01.paths import digest, read, write
 
     a.out.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(1)
@@ -158,16 +196,25 @@ def main():
             relative_ridge=0.1,
             max_action_rms=0.20,
         )
+        if a.matched_reference:
+            settings["reference_clock"] = "held_action_50hz"
         decision = a.out / "decision.json"
         if settings["teacher"] != meta["teacher"] or (
             decision.exists() and read(decision) != settings
         ):
             raise ValueError("Input mismatch in native action fit")
         write(decision, settings)
+        matched = None
+        if a.matched_reference:
+            from pm01.held_action_references import prepare
+
+            matched = prepare(a, meta, train_keys)
+            if a.prepare_only:
+                return
         receipt = (
             read(a.out / "fit.json")
             if (a.out / "fit.json").is_file()
-            else train(a, meta, train_keys, settings)
+            else train(a, meta, train_keys, settings, matched)
         )
         if digest(a.out / "last.pt") != receipt["checkpoint"]:
             raise ValueError("Fitted checkpoint checksum mismatch")
