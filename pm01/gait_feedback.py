@@ -38,6 +38,12 @@ def main():
     for name in ("sdk", "gait", "output"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--residual", type=Path)
+    p.add_argument(
+        "--fixed",
+        action="store_true",
+        help="Evaluate the compensated controller without fitting settings",
+    )
+    p.add_argument("--seed-offset", type=int, default=0)
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--project", default="GEAR_SONIC_PM01_EDU")
     p.add_argument("--no-wandb", action="store_true")
@@ -58,16 +64,19 @@ def main():
 
         def panel(params, seeds):
             conditions = [
-                (seed, d, k, True, 1.3, 0.12)
+                (seed + a.seed_offset, d, k, True, 1.3, 0.12)
                 for seed in seeds
                 for d in (0, 20, 40)
                 for k in ("nominal", "sdk")
             ]
             return list(pool.map(episode, [(c, params) for c in conditions]))
 
-        settings = list(itertools.product((False, True), repeat=2))
-        training = [panel(v, [100201, 100202]) for v in settings]
-        selected = settings[max(range(len(settings)), key=lambda i: score(training[i]))]
+        training = []
+        selected = (True, False)
+        if not a.fixed:
+            settings = list(itertools.product((False, True), repeat=2))
+            training = [panel(v, [100201, 100202]) for v in settings]
+            selected = settings[max(range(len(settings)), key=lambda i: score(training[i]))]
         control = panel((False, False), [101201, 101202])
         validation = panel(selected, [101201, 101202])
         confirmation = panel(selected, [102201, 102202])
