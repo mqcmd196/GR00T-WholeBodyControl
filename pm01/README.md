@@ -107,3 +107,14 @@ The optional `python -m pm01.fit_tracker_actions` trial labels student- and teac
 EngineAI's native 100 Hz gait can supply a simulation teacher. The optional research commands `pm01.native_speed`, `pm01.learn_native_stride`, `pm01.gait_feedback` and `pm01.plan_native_gait` use the serial SDK plant, the official `rl_lab/policies/pm01_amp_walk.mnn` file and the MNN Python runtime (tested on 3.6.2). Set `--sdk` and `--gait` to the EngineAI SDK root, or provide separate roots for the serial model and walking policy assets. `--residual` accepts optional 12×45 weights in NumPy format. The recorded teacher experiments started with an existing residual trained on PM01. Omitting it starts with zero residual correction.
 
 Predicting the state at the end of the pending 0/20/40 ms command queue and compensating drive damping via a bounded joint target correction reached the physical speed criterion in 9/12 validation cases (control 4/12) and 8/12 additional cases. The teacher stayed upright for all 24 ten-second episodes. The speed criterion requires median forward speed of 2.0 m/s and tenth percentile of 1.7 m/s over seconds 3–9. These numbers are for the native simulation teacher. [Drive feedback experiment](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pquuqw8n)
+
+### Rebuild the native speed teacher from public inputs
+
+Install the MNN Python runtime in the simulator environment (tested with MNN 3.6.2). Add `--speed-teacher` to the full training command to train the native speed teacher and score it after the SONIC stages. The three residual-training stages start at zero and use the official walking policy. You can also run the speed experiment on its own:
+
+```bash
+python -m pm01.speed_pipeline --work /scratch/pm01-speed --sdk /opt/engineai-sdk \
+  --workers 8
+```
+
+The SDK must provide the serial PM01 EDU model. If its walking MNN is absent, the command fetches the pinned public gait configuration. For an offline cache, pass `--native-gait /opt/engineai-native-sdk`. Rerun with the same work directory to use completed stages whose input and weight hashes match. The selected native weights are in `speed_teacher/prior/selected.npy`. The twelve validation and twelve additional initial-state/delay/damping outcomes are in `speed_teacher/validation.json`. The robot must stay upright for ten seconds while satisfying both measured speed thresholds. The SONIC student has a separate evaluation on its own physical rollouts.
