@@ -23,9 +23,13 @@ def samples(row, item, args, g1, order, rng):
     from pm01.direct_teacher_observations import root_trajectory_features
 
     n = len(item["dof"])
-    if args.mode == "vr":
+    if args.mode in ("vr", "headset"):
         gq = load_csv(args.bones / row["source"], [g1.joint(i).name for i in range(1, g1.njnt)])[0]
         bundle = vr_from_g1(gq, g1)
+        if args.mode == "headset":
+            from pm01.headset import recording
+
+            causal = recording(gq, bundle)
         length = len(gq)
     else:
         local, body = human_recording(args.smpl_dir / (row["key"] + ".pkl"))
@@ -59,7 +63,9 @@ def samples(row, item, args, g1, order, rng):
             .reshape(10, 6)
         )
         target.append(np.concatenate([cmd[j], ori, root[j]], axis=1).ravel())
-        if args.mode == "smpl":
+        if args.mode == "headset":
+            x.append(causal[t])
+        elif args.mode == "smpl":
             fs = np.minimum(t + np.arange(10), length - 1)
             x.append(smpl_features(local[fs], body[fs], robot[j]))
         else:
@@ -98,6 +104,11 @@ def fit(args):
             for r in csv.DictReader(f, delimiter="\t")
             if r["split"] == "train" and r["source"].endswith(".csv") and r["key"] in data
         ]
+    missing = []
+    if args.mode == "smpl":
+        missing = [r["key"] for r in rows if not (args.smpl_dir / (r["key"] + ".pkl")).is_file()]
+        unavailable = set(missing)
+        rows = [r for r in rows if r["key"] not in unavailable]
     if not rows:
         raise ValueError("No paired training motions in the library")
     indices = rng.permutation(len(rows))[: args.clips]
@@ -118,6 +129,7 @@ def fit(args):
     sha = digest(args.policy)
     with wandb.init(
         project=args.project,
+        group=os.environ.get("PM01_GROUP"),
         name="pm01-" + args.mode + "-alignment",
         dir=str(args.output.parent),
         mode="disabled" if args.no_wandb else "online",
@@ -146,6 +158,7 @@ def fit(args):
             args.output.with_suffix(".json"),
             dict(
                 mode=args.mode,
+                unavailable_source_keys=missing,
                 train_keys=[r["key"] for r in selected],
                 frames=len(x),
                 updates=args.steps,
@@ -161,7 +174,7 @@ def main():
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--policy", type=Path, required=True)
     p.add_argument("--library", type=Path, required=True)
-    p.add_argument("--mode", choices=("smpl", "vr"), required=True)
+    p.add_argument("--mode", choices=("smpl", "vr", "headset"), required=True)
     p.add_argument("--bones", type=Path)
     p.add_argument("--smpl-dir", type=Path)
     p.add_argument("--output", type=Path, required=True)
@@ -175,7 +188,7 @@ def main():
     p.add_argument("--project", default="GEAR_SONIC_PM01_EDU")
     p.add_argument("--no-wandb", action="store_true")
     a = p.parse_args()
-    if (a.mode == "smpl" and not a.smpl_dir) or (a.mode == "vr" and not a.bones):
+    if (a.mode == "smpl" and not a.smpl_dir) or (a.mode in ("vr", "headset") and not a.bones):
         p.error("Provide --smpl-dir for SMPL and --bones for virtual VR")
     if min(a.clips, a.steps, a.frames, a.threads) < 1:
         p.error("Training sizes must be positive")

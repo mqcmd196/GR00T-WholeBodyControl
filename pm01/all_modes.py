@@ -18,7 +18,7 @@ def run(args):
             [sys.executable, "-m", "pm01." + module, *shared, *map(str, opts)], check=True
         )
 
-    for mode in ("smpl", "vr"):
+    for mode in ("smpl", "vr", "headset"):
         output = root / (mode + ".pt")
         receipt = output.with_suffix(".json")
         if (
@@ -41,6 +41,11 @@ def run(args):
             args.smpl_dir,
             *tracking,
         ]
+        if args.profile == "full":
+            if mode == "headset":
+                opts += ["--clips", "768", "--frames", "96", "--steps", "2200", "--lr", ".0005"]
+            else:
+                opts += ["--clips", "1536", "--frames", "80", "--steps", "2400"]
         if args.profile == "smoke":
             opts += ["--clips", "1", "--frames", "16", "--steps", "2"]
         execute("align_modes", opts)
@@ -54,6 +59,8 @@ def run(args):
             "--smpl-adapter",
             root / "smpl.pt",
             "--headset",
+            "--tracker-adapter",
+            root / "headset.pt",
             *(["--planner", args.planner] if args.planner else []),
             "--vr-adapter",
             root / "vr.pt",

@@ -54,6 +54,15 @@ def run(a):
         controllers["vr_headset"] = controllers["vr_aligned"]
         if a.headset_only:
             controllers = {"vr_headset": controllers["vr_headset"]}
+    if a.tracker_adapter:
+        controller = ModeController(load_actor(a.policy), "headset")
+        checkpoint = torch.load(a.tracker_adapter, map_location="cpu", weights_only=True)
+        if checkpoint["mode"] != "headset" or checkpoint["controller"] != policy_sha:
+            raise ValueError("Headset adapter does not match the robot controller")
+        controller.encoder.load_state_dict(checkpoint["encoder"])
+        if a.tracker_only:
+            controllers = {}
+        controllers["headset"] = controller.eval()
     clipdict = {r["key"]: data[r["key"]] for r in rows}
     with tempfile.TemporaryDirectory() as tmp:
         refs = build_references(cfg, Path(tmp), clipdict)
@@ -62,9 +71,11 @@ def run(a):
         SDK / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml"
     ).joint_override_converter_param.damping_clamp
     cases = []
+    missing_smpl = []
     a.output.parent.mkdir(parents=True, exist_ok=True)
     with wandb.init(
         project=a.project,
+        group=os.environ.get("PM01_GROUP"),
         name="pm01-multimodal-validation",
         dir=str(a.output.parent),
         mode="disabled" if a.no_wandb else "online",
@@ -72,20 +83,35 @@ def run(a):
         for row in rows:
             key = row["key"]
             q = load_csv(a.bones / row["source"], names)[0]
-            vr = vr_from_g1(q, g)
-            joint, root = human_recording(a.smpl_dir / (key + ".pkl"))
             n = len(refs[key]["dof_pos"])
-            if n == 500 and min(len(q), len(joint)) >= 500:
-                vr = vr_from_g1(q[:n], g)
-                joint, root = joint[:n], root[:n]
-            elif max(abs(n - size) for size in (len(q), len(joint))) > 2:
-                raise ValueError("Unpaired or misaligned input")
-            packets = {"smpl": dict(local_joints=joint, root_wxyz=root), "vr": vr}
+            if n == 500 and len(q) >= n:
+                q = q[:n]
+            elif abs(len(q) - n) > 2:
+                raise ValueError(f"Unpaired robot and virtual tracker motion: {key}")
+            vr = vr_from_g1(q, g)
+            packets = {"vr": vr}
+            if any(name.startswith("smpl") for name in controllers):
+                recording_path = a.smpl_dir / (key + ".pkl")
+                if recording_path.is_file():
+                    joint, root = human_recording(recording_path)
+                    if n == 500 and len(joint) >= n:
+                        joint, root = joint[:n], root[:n]
+                    elif abs(len(joint) - n) > 2:
+                        raise ValueError(f"Unpaired robot and SMPL motion: {key}")
+                    packets["smpl"] = dict(local_joints=joint, root_wxyz=root)
+                else:
+                    missing_smpl.append(key)
+            if a.tracker_adapter:
+                from pm01.headset import recording
+
+                packets["headset"] = recording(q[: len(vr["position"])], vr)
             if planner is not None:
                 from pm01.vr_legs import tracker_packets
 
                 packets["vr_headset"] = tracker_packets(q[: len(vr["position"])], vr, planner)
             for name, ctl in controllers.items():
+                if name.startswith("smpl") and "smpl" not in packets:
+                    continue
                 agent = (
                     ctl
                     if name == "robot"
@@ -118,7 +144,7 @@ def run(a):
             summary[name] = dict(
                 completed=sum(r["completed"] for r in by),
                 conditions=len(by),
-                mean_s=float(np.mean([r["survival_s"] for r in by])),
+                mean_s=float(np.mean([r["survival_s"] for r in by])) if by else None,
             )
             run.summary.update({name + "/" + k: v for k, v in summary[name].items()})
         write(
@@ -127,10 +153,15 @@ def run(a):
                 cases=cases,
                 summary=summary,
                 validation_seed=a.seed,
+                unavailable_smpl_keys=missing_smpl,
                 independent_test_used=False,
                 policy_sha256=policy_sha,
                 virtual_vr=True,
-                vr_lower_body="source G1 leg reference",
+                vr_lower_body={
+                    "vr_aligned": "source G1 leg reference",
+                    "vr_headset": "planner output from three points",
+                    "headset": "only three measured points and past history",
+                },
                 wandb_url=run.url,
             ),
         )
@@ -152,6 +183,8 @@ def main():
     ):
         p.add_argument("--" + n, type=Path, required=True)
     p.add_argument("--sdk", type=Path)
+    p.add_argument("--tracker-adapter", type=Path)
+    p.add_argument("--tracker-only", action="store_true")
     p.add_argument(
         "--headset",
         action="store_true",
@@ -168,6 +201,8 @@ def main():
     p.add_argument("--no-wandb", action="store_true")
     p.add_argument("--project", default="GEAR_SONIC_PM01_EDU")
     a = p.parse_args()
+    if a.tracker_only and not a.tracker_adapter:
+        p.error("--tracker-only requires --tracker-adapter")
     if a.count < 1:
         p.error("count must be positive")
     os.environ["PM01_WORK"] = str(a.work.resolve())

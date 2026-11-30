@@ -55,6 +55,8 @@ def smpl_axis_angle(pose):
     from pm01.paths import REPO
 
     pose = np.asarray(pose, dtype=np.float32)
+    if pose.ndim == 3 and pose.shape[1:] == (24, 3):
+        pose = pose.reshape(len(pose), 72)
     if pose.ndim != 2 or pose.shape[1] != 72 or not np.isfinite(pose).all():
         raise ValueError("Expected T x 72 SMPL axis angles")
     up = Rotation.from_euler("x", 90, degrees=True)
@@ -96,6 +98,16 @@ class ModeController(nn.Module):
     def __init__(self, actor, mode):
         super().__init__()
         self.actor = actor.requires_grad_(False).eval()
+        if mode == "headset":
+            self.encoder = nn.Sequential(
+                nn.Linear(310, 512),
+                nn.LayerNorm(512),
+                nn.SiLU(),
+                nn.Linear(512, 512),
+                nn.SiLU(),
+                nn.Linear(512, 64),
+            )
+            return
         name = {"vr": "teleop", "smpl": "smpl"}[mode]
         state = torch.load(
             ASSETS / "g1_policy.pt", map_location="cpu", weights_only=True, mmap=True
@@ -136,6 +148,9 @@ class Replay:
 
     def at(self, obs, ref, t, data, sdk):
         p = self.packet
+        if self.mode == "headset":
+            features = torch.from_numpy(p[min(t, len(p) - 1)])[None]
+            return self.controller(features, obs["actor_obs"])
         i = min(t, len(p["root_wxyz"]) - 1)
         root = data.xquat[sdk.base]
         if self.mode == "smpl":

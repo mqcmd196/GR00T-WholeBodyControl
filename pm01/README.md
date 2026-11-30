@@ -1,6 +1,6 @@
 # EngineAI PM01 EDU in simulation
 
-Start from the released G1 weights, original BONES and LAFAN1 recordings, and the official 24-joint EDU model. A single command prepares PM01 references, trains a direct-reference teacher, distills it into SONIC, fine-tunes the decoder with PPO, selects a controller on validation subjects, and exports it. With `--features all` it also fits SMPL and VR input encoders and exercises the released motion planner in the official serial MuJoCo model.
+Start from the released G1 weights, original BONES and LAFAN1 recordings, and the official 24-joint EDU model. A single command prepares PM01 references, trains a direct-reference teacher, distills it into SONIC, fine-tunes the decoder with PPO, selects a controller on validation subjects, and exports it. With `--features all` it also fits SMPL, teleop and causal three-tracker input encoders and exercises the released motion planner in the official serial MuJoCo model.
 
 ## Environment and data
 
@@ -26,7 +26,7 @@ python -m pm01 --work /scratch/pm01-smoke --profile smoke --features all \
 ```
 
 - **Smoke** runs two updates per stage. It uses a walk from each of two disjoint BONES subjects to verify retargeting, physics, training, export and inference. The extended input paths run on the newly trained controller.
-- **Full** uses `--profile full` and a new work directory. The default Isaac recipe uses 1,024 environments and 48,000 teacher / 8,000 distillation / 6,000 decoder PPO updates. The manifest lists 6,026 candidate training motions and 86 validation motions. The data stage records actual accepted motions and rejection reasons. This recipe consolidates the training stages. Reproducing the previously selected research controller's performance at full scale remains a separate experiment.
+- **Full** uses `--profile full` and a new work directory. The default Isaac recipe uses 1,024 environments and 48,000 teacher / 8,000 distillation / 6,000 decoder PPO updates. The manifest lists 6,026 candidate training motions and 86 validation motions. All 6,112 raw motion sources in this manifest were present in the release used for verification. The released SMPL package lacked one paired training motion and two paired validation motions. The SMPL stage records missing sources and uses available pairs. Robot and VR scoring keeps the original motion set. The data stage records actual accepted motions and rejection reasons. This recipe consolidates the training stages. Reproducing the previously selected research controller's performance at full scale remains a separate experiment.
 - **CPU** uses `--backend sdk` to train and evaluate in serial MuJoCo. **Prepare only** uses `--through prepare`. Resume an interrupted run with its original arguments and work directory. Training restores saved weights and optimizer state with new simulator episodes. Use `--save-every` to set the checkpoint interval, and `--workers` to control retargeting parallelism.
 - **Isaac physics** assigns alternating environments to the nominal or SDK-clamped drive damping profile and uses SDK passive joint viscosity in half. The initialization reads the values back from PhysX.
 - **Evaluation** uses held-out subjects, 0/20/40 ms command delays and two damping configurations. The per-clip results include completion, survival and first failure. Check `evaluation/complete.json`, `evaluation/results.json`, the robot-reference TorchScript export `evaluation/pm01.pt`, and `modes/complete.json`. W&B links and hashes are in the stage receipts. Independent test data are reserved for final assessment.
@@ -44,18 +44,20 @@ POLICY="$WORK/$(jq -r .selected "$WORK/evaluation/complete.json")/last.pt"
 | --- | --- |
 | Robot reference | Run `python -m pm01.sim --work "$WORK" --policy "$POLICY" --mode robot --key MOTION --output robot.json` with a validation key in `data/manifest.json`. |
 | SMPL-24 | Use the same command with `--mode smpl --smpl data/smpl_filtered/MOTION.pkl --adapter "$WORK/modes/smpl.pt"`. Raw pose sequences are supported as an NPZ with `pose_aa` of shape `(T,72)` in radians via `--packet`. The validation motion supplies the reset state and tracking score. Live mode starts from official standing. |
-| Headset and controllers | Pipe standing-space poses into `pm01.live`, as shown below. The first frame calibrates the left hand, right hand and headset. The default live path holds a neutral leg target. Add `--legs planner` to estimate speed and heading from headset motion and generate leg targets. Validation reports the headset-only case separately from the paired case with known lower-body motion. |
+| Headset and controllers | Pipe standing-space poses into `pm01.live`, as shown below. The first frame calibrates the left hand, right hand and headset. The default live path holds a neutral leg target. Add `--legs planner` to estimate speed and heading from headset motion and generate leg targets. The learned three-tracker mode takes a 0.54 s causal history of headset and hand poses and predicts a SONIC token directly. Validation reports both headset-only variants and the paired case with known lower-body motion. |
 | Motion planner | `python -m pm01.drive --work "$WORK" --policy "$POLICY" --input keyboard --output drive.json`. W/S change speed, A/D change heading, Space commands a stop and Q exits. Use `--input gamepad` with pygame and a local gamepad, or `--input script --commands commands.json` with rows `[time_s, speed_m_s, heading_rad]` for headless replay. The released planner predicts G1 poses, constrained IK maps them to PM01, and the decoder actuates the simulated robot. |
 
 For local three-point teleoperation, smoke-test with a virtual tracker. On a computer with SteamVR and the Python `openvr` binding, replace `virtual` with `steamvr` to read local tracked devices.
 
 ```bash
 python -m pm01.vr_input --input virtual --seconds 10 | \
-  python -m pm01.live --work "$WORK" --policy "$POLICY" --mode vr \
-    --adapter "$WORK/modes/vr.pt" > simulation.jsonl
+  python -m pm01.live --work "$WORK" --policy "$POLICY" --mode headset \
+    --adapter "$WORK/modes/headset.pt" > simulation.jsonl
 ```
 
-A custom tracker can send one JSON object per 20 ms simulation step with sequential `frame`, `openxr_position` (3×3 metres), and `openxr_xyzw` (3×4 unit quaternions). The order is left hand, right hand, head in standing space with Y up and forward along −Z. Live SMPL accepts `pose_aa` (72 values per frame, or 10×72 for lookahead) via `--mode smpl`. Each output frame reports the simulated joints, root position and fall status. Wall-clock throughput depends on the host. The virtual input and scripted planner paths can be exercised without peripherals.
+For the public VR encoder with planner legs, use `--mode vr --legs planner --adapter "$WORK/modes/vr.pt"`. The learned headset encoder accepts a `--tracker-scale` multiplier for tracking-space dimensions.
+
+A custom tracker can send one JSON object per 20 ms simulation step with sequential `frame`, `openxr_position` (3×3 metres), and `openxr_xyzw` (3×4 unit quaternions). The order is left hand, right hand, head in standing space with Y up and forward along −Z. Live SMPL accepts `pose_aa` (72 values per frame, or 10×72 for lookahead) via `--mode smpl`. Use `--viewer` on a graphical workstation for live MuJoCo display. Each output frame reports the simulated joints, root position and fall status. Wall-clock throughput depends on the host. The virtual input and scripted planner paths can be exercised without peripherals.
 
 ## Sustained running
 

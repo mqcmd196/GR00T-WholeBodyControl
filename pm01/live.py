@@ -2,6 +2,7 @@
 
 import argparse
 from collections import deque
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -36,65 +37,84 @@ def play(args):
         if args.mode == "vr"
         else None
     )
+    from pm01.headset import HeadsetStream
+
+    tracked = HeadsetStream(args.tracker_scale) if args.mode == "headset" else None
     history = [deque(maxlen=10) for _ in range(5)]
     fifo = deque([d.qpos[sdk.q].copy() for _ in range(args.delay_ms // 20)])
     previous = np.zeros(24)
     seq = -1
-    for line in sys.stdin:
-        packet = json.loads(line)
-        if packet["frame"] != seq + 1:
-            raise ValueError("Missing or out-of-order 50 Hz input frame")
-        seq = packet["frame"]
-        base = d.xquat[sdk.base].copy()
-        if args.mode == "vr":
-            if "openxr_position" in packet:
-                calibrated = calibration.packet(
-                    packet["openxr_position"], packet["openxr_xyzw"], base
-                )
-                packet = {**calibrated, **packet}
-            x = vr_features(
-                packet["position"],
-                packet["rotation"],
-                packet["root_wxyz"],
-                base,
-                packet["lower_q"],
-                packet["lower_dq"],
-            )
-        elif "pose_aa" in packet:
-            from pm01.modalities import smpl_axis_angle
+    if args.viewer:
+        from mujoco import viewer
 
-            pose = np.asarray(packet["pose_aa"])
-            if pose.shape == (72,):
-                pose = np.repeat(pose[None], 10, axis=0)
-            joints, quat = smpl_axis_angle(pose)
-            x = smpl_features(joints, quat, base, packet.get("wrist"))
-        else:
-            x = smpl_features(
-                packet["local_joints"], packet["root_wxyz"], base, packet.get("wrist")
-            )
-        obs = sdk.observations(d, ref, 0, previous, history)
-        with torch.inference_mode():
-            previous = (
-                actor(torch.from_numpy(x)[None], obs["actor_obs"]).numpy().reshape(24).clip(-20, 20)
-            )
-        advance(sdk, d, previous, fifo)
-        upright = d.xmat[sdk.base, 8]
-        fallen = bool(d.qpos[2] < 0.45 or upright < 0.5)
-        print(
-            json.dumps(
-                dict(
-                    frame=seq,
-                    sim_time_s=d.time,
-                    root_xyz=d.qpos[:3].tolist(),
-                    q=d.qpos[sdk.q].tolist(),
-                    fallen=fallen,
+        display = viewer.launch_passive(sdk.m, d)
+    else:
+        display = nullcontext(None)
+    with display as window:
+        for line in sys.stdin:
+            if window and not window.is_running():
+                break
+            packet = json.loads(line)
+            if packet["frame"] != seq + 1:
+                raise ValueError("Missing or out-of-order 50 Hz input frame")
+            seq = packet["frame"]
+            base = d.xquat[sdk.base].copy()
+            if args.mode == "headset":
+                x = tracked.packet(packet["openxr_position"], packet["openxr_xyzw"])
+            elif args.mode == "vr":
+                if "openxr_position" in packet:
+                    calibrated = calibration.packet(
+                        packet["openxr_position"], packet["openxr_xyzw"], base
+                    )
+                    packet = {**calibrated, **packet}
+                x = vr_features(
+                    packet["position"],
+                    packet["rotation"],
+                    packet["root_wxyz"],
+                    base,
+                    packet["lower_q"],
+                    packet["lower_dq"],
+                )
+            elif "pose_aa" in packet:
+                from pm01.modalities import smpl_axis_angle
+
+                pose = np.asarray(packet["pose_aa"])
+                if pose.shape in ((72,), (24, 3)):
+                    pose = np.repeat(pose.reshape(1, 72), 10, axis=0)
+                joints, quat = smpl_axis_angle(pose)
+                x = smpl_features(joints, quat, base, packet.get("wrist"))
+            else:
+                x = smpl_features(
+                    packet["local_joints"], packet["root_wxyz"], base, packet.get("wrist")
+                )
+            obs = sdk.observations(d, ref, 0, previous, history)
+            with torch.inference_mode():
+                previous = (
+                    actor(torch.from_numpy(x)[None], obs["actor_obs"])
+                    .numpy()
+                    .reshape(24)
+                    .clip(-20, 20)
+                )
+            advance(sdk, d, previous, fifo)
+            if window:
+                window.sync()
+            upright = d.xmat[sdk.base, 8]
+            fallen = bool(d.qpos[2] < 0.45 or upright < 0.5)
+            print(
+                json.dumps(
+                    dict(
+                        frame=seq,
+                        sim_time_s=d.time,
+                        root_xyz=d.qpos[:3].tolist(),
+                        q=d.qpos[sdk.q].tolist(),
+                        fallen=fallen,
+                    ),
+                    allow_nan=False,
                 ),
-                allow_nan=False,
-            ),
-            flush=True,
-        )
-        if fallen:
-            break
+                flush=True,
+            )
+            if fallen:
+                break
 
 
 def main():
@@ -102,12 +122,23 @@ def main():
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--sdk", type=Path)
     p.add_argument("--policy", type=Path, required=True)
-    p.add_argument("--mode", choices=["smpl", "vr"], required=True)
+    p.add_argument("--mode", choices=["smpl", "vr", "headset"], required=True)
+    p.add_argument(
+        "--tracker-scale",
+        type=float,
+        default=1.0,
+        help="Tracking-space scale for the learned headset input",
+    )
     p.add_argument("--adapter", type=Path)
+    p.add_argument("--viewer", action="store_true", help="Show the live simulated PM01 in MuJoCo")
     p.add_argument("--legs", choices=("neutral", "planner"), default="neutral")
     p.add_argument("--planner", type=Path, help="Optional local pinned planner ONNX")
     p.add_argument("--delay-ms", type=int, choices=[0, 20, 40], default=0)
     a = p.parse_args()
+    if a.mode == "headset" and not a.adapter:
+        p.error("--mode headset requires its trained adapter")
+    if not np.isfinite(a.tracker_scale) or a.tracker_scale <= 0:
+        p.error("--tracker-scale must be positive and finite")
     os.environ["PM01_WORK"] = str(a.work.resolve())
     if a.sdk:
         os.environ["PM01_SDK"] = str(a.sdk.resolve())
