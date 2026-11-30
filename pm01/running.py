@@ -34,11 +34,6 @@ def main():
     from pm01.planner import Planner, generate
     from pm01.bones_retarget import Retargeter, load_csv
     from pm01.sdk_training import train
-    from pm01.modalities import load_actor
-    from pm01.evaluate import settings, build_references, simulate, SDKWalk
-    from pm01.paths import SDK
-    from omegaconf import OmegaConf
-    import wandb
     import fcntl
 
     a.out.mkdir(parents=True, exist_ok=True)
@@ -130,7 +125,17 @@ def main():
             warmstart=a.policy,
             retain=a.retain,
         )
-    data = joblib.load(a.out / "validation.pkl")
+    score_student(a, table, a.out, len(chosen))
+
+
+def score_student(a, table, bank, training_clips):
+    from pm01.evaluate import SDKWalk, build_references, settings, simulate
+    from pm01.modalities import load_actor
+    from pm01.paths import SDK, write
+    from omegaconf import OmegaConf
+    import wandb
+
+    data = joblib.load(bank / "validation.pkl")
     cfg = settings()
     sdk = SDKWalk(cfg)
     nominal = sdk.kd.copy()
@@ -178,7 +183,7 @@ def main():
         for k in refs
     )
     outcome = dict(
-        qualified_training_clips=len(chosen),
+        qualified_training_clips=training_clips,
         cases=results,
         passed=counts,
         criterion_met=reliable >= 2,
@@ -194,6 +199,7 @@ def main():
         write(a.out / "outcome.json", outcome)
         if not a.no_wandb:
             run.save(str(a.out / "outcome.json"), base_path=str(a.out), policy="now")
+    return outcome
 
 
 if __name__ == "__main__":

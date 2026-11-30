@@ -3,6 +3,9 @@
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import json
+import hashlib
 
 
 def run(args):
@@ -50,37 +53,184 @@ def run(args):
         panel=digest(Path(__file__).with_name("gait_feedback.py")),
     )
     done = root / "complete.json"
+    verified = False
     if done.is_file() and result.is_file():
         old = read(done)
-        if old["recipe"] == evaluation_recipe and old["results_sha256"] == digest(result):
-            return
-    subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pm01.gait_feedback",
-            "--fixed",
-            "--seed-offset",
-            "19000",
-            *opts,
-            "--residual",
-            str(weights),
-            "--output",
-            str(result),
-        ],
-        check=True,
+        verified = old["recipe"] == evaluation_recipe and old["results_sha256"] == digest(result)
+    if not verified:
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pm01.gait_feedback",
+                "--fixed",
+                "--seed-offset",
+                "19000",
+                *opts,
+                "--residual",
+                str(weights),
+                "--output",
+                str(result),
+            ],
+            check=True,
+        )
+        report = read(result)
+        write(
+            done,
+            dict(
+                recipe=evaluation_recipe,
+                results_sha256=digest(result),
+                native_reference_eligible=report["reference_eligible"],
+                sonic_speed_verified=False,
+                wandb=report["wandb"],
+            ),
+        )
+
+    # A completed fit is reused only if its source and bootstrapped parent match.
+    signature = dict(
+        parent=sha,
+        fit=digest(Path(__file__).with_name("train_gait_feedback.py")),
+        plant=evaluation_recipe["plant"],
+        generations=24,
+        directions=8,
     )
-    report = read(result)
-    write(
-        done,
-        dict(
-            recipe=evaluation_recipe,
-            results_sha256=digest(result),
-            native_reference_eligible=report["reference_eligible"],
-            sonic_speed_verified=False,
-            wandb=report["wandb"],
-        ),
+    key = hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()[:16]
+    fit = root / ("delay-fit-" + key)
+    shared = ["--project", args.project] + (["--no-wandb"] if args.no_wandb else [])
+    if not fit.exists():
+        with tempfile.TemporaryDirectory(dir=root, prefix=".fit-") as tmp:
+            dest = Path(tmp) / "result"
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pm01.train_gait_feedback",
+                    "--sdk",
+                    str(SDK),
+                    "--gait",
+                    str(gait),
+                    "--workers",
+                    str(args.workers),
+                    "--residual",
+                    str(weights),
+                    "--target",
+                    "prior",
+                    "--generations",
+                    "24",
+                    "--directions",
+                    "8",
+                    "--out",
+                    str(dest),
+                    *shared,
+                ],
+                check=True,
+            )
+            dest.rename(fit)
+    accepted = read(fit / "complete.json")
+    if (
+        accepted["selected_sha256"] != digest(fit / "selected.npy")
+        or accepted["parent_residual_sha256"] != sha
+    ):
+        raise ValueError("Invalid delayed teacher checkpoint")
+    state = dict(
+        teacher_dir=fit.name,
+        teacher_sha256=accepted["selected_sha256"],
+        teacher_passed=accepted["eligible"],
+        teacher_wandb=accepted["wandb"],
     )
+    write(root / "teacher_selection.json", state)
+    if not accepted["eligible"]:
+        return
+    student_work = getattr(args, "student_work", None)
+    policy = getattr(args, "policy", None)
+    if not student_work and (WORK / "evaluation/complete.json").is_file():
+        student_work = WORK
+        policy = WORK / read(WORK / "evaluation/complete.json")["selected"] / "last.pt"
+    if not student_work:
+        return
+    if not policy:
+        raise ValueError("Provide the trained robot policy with --student-work")
+    student_work = Path(student_work).resolve()
+    retention = student_work / "data/validation.pkl"
+    convert = Path(__file__).with_name("native_references.py")
+    bank_key = hashlib.sha256(
+        json.dumps(
+            [
+                state["teacher_sha256"],
+                digest(convert),
+                digest(student_work / "assets/pm01_edu.xml"),
+                digest(Path(__file__).with_name("multimotion_audit.py")),
+                digest(Path(__file__).with_name("bones_retarget.py")),
+            ]
+        ).encode()
+    ).hexdigest()[:16]
+    refs = root / ("references-" + bank_key)
+    if not refs.exists():
+        with tempfile.TemporaryDirectory(dir=root, prefix=".refs-") as tmp:
+            dest = Path(tmp) / "bank"
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pm01.native_references",
+                    "--work",
+                    str(student_work),
+                    "--sdk",
+                    str(SDK),
+                    "--gait",
+                    str(gait),
+                    "--teacher",
+                    str(fit),
+                    "--out",
+                    str(dest),
+                    "--adapt-geometry",
+                    "--workers",
+                    str(args.workers),
+                    *shared,
+                ],
+                check=True,
+            )
+            dest.rename(refs)
+    data = read(refs / "bank.json")
+    valid_seeds = {
+        r["seed"] for r in data["cases"].values() if r["split"] == "train" and r["qualified"]
+    }
+    state.update(reference_dir=refs.name, eligible_training_clips=data["accepted_train"])
+    write(root / "teacher_selection.json", state)
+    if len(valid_seeds) < 4:
+        return
+    student = root / ("student-" + bank_key + "-" + digest(policy)[:12])
+    if not (student / "student_validation.json").is_file():
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pm01.native_student",
+                "--work",
+                str(student_work),
+                "--policy",
+                str(policy),
+                "--bank",
+                str(refs),
+                "--retention-library",
+                str(retention),
+                "--out",
+                str(student),
+                *shared,
+            ],
+            check=True,
+        )
+    report = read(student / "student_validation.json")
+    if report["parent_sha256"] != digest(policy) or report["policy_sha256"] != digest(
+        student / "last.pt"
+    ):
+        raise ValueError("Running student hash mismatch")
+    state.update(
+        student_dir=student.name,
+        student_validation_passed=report["on_motion_validation"],
+        student_wandb=report["wandb"],
+    )
+    write(root / "teacher_selection.json", state)
 
 
 def main():
@@ -91,10 +241,18 @@ def main():
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--sdk", type=Path, required=True)
     p.add_argument("--native-gait", type=Path)
+    p.add_argument(
+        "--student-work", type=Path, help="Optional prepared PM01 work directory for SONIC transfer"
+    )
+    p.add_argument(
+        "--policy", type=Path, help="Robot controller checkpoint associated with --student-work"
+    )
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--no-wandb", action="store_true")
     p.add_argument("--project", default="GEAR_SONIC_PM01_EDU")
     a = p.parse_args()
+    if bool(a.policy) != bool(a.student_work):
+        p.error("Supply both --student-work and --policy for student transfer")
     os.environ.update(PM01_WORK=str(a.work.resolve()), PM01_SDK=str(a.sdk.resolve()))
     run(a)
 

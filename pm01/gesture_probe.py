@@ -1,0 +1,140 @@
+"""Measure the SDK arm response to a virtual hand lift while the headset walks forward."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import numpy as np
+
+
+def frames(count, speed, lift):
+    from pm01.vr_input import sample_virtual
+
+    for i in range(count):
+        t = i * 0.02
+        pos, quat = sample_virtual(0, 0)
+        pos[:, 2] -= speed * t
+        # Smoothly raise the left hand over 1.5 s, then hold for the same interval.
+        fraction = np.clip((t - 2) / 1.5, 0, 1)
+        pos[0, 1] += lift * (1 - np.cos(np.pi * fraction)) / 2
+        yield json.dumps(dict(frame=i, openxr_position=pos.tolist(), openxr_xyzw=quat.tolist()))
+
+
+def measure(args):
+    import mujoco
+    import wandb
+    from pm01.evaluate import SDKWalk, settings
+    from pm01.paths import digest, write
+
+    sdk = SDKWalk(settings())
+    d = mujoco.MjData(sdk.m)
+    # The SDK models the hand end with a collision geometry on the fixed elbow-end body.
+    ids = []
+    for side in ("L", "R"):
+        body = sdk.m.body("LINK_ELBOW_END_" + side).id
+        ids.append(np.flatnonzero(sdk.m.geom_bodyid == body).item())
+    table = []
+    for delay in args.delays:
+        pair = []
+        for lift in (0.0, 0.20):
+            cmd = [
+                sys.executable,
+                "-m",
+                "pm01.live",
+                "--work",
+                str(args.work),
+                "--policy",
+                str(args.policy),
+                "--adapter",
+                str(args.adapter),
+                "--mode",
+                "headset",
+                "--legs",
+                "planner",
+                "--delay-ms",
+                str(delay),
+            ]
+            if args.planner:
+                cmd.extend(["--planner", str(args.planner)])
+            out = subprocess.run(
+                cmd,
+                input="\n".join(frames(300, args.speed, lift)) + "\n",
+                text=True,
+                stdout=subprocess.PIPE,
+                check=True,
+            )
+            rows = [json.loads(line) for line in out.stdout.splitlines()]
+            positions = []
+            for row in rows:
+                # Use the robot root frame to exclude change in whole-body height and heading.
+                d.qpos[sdk.q] = row["q"]
+                mujoco.mj_forward(sdk.m, d)
+                positions.append(d.geom_xpos[ids, 2].copy() - d.xpos[sdk.base, 2])
+            pair.append(
+                dict(
+                    positions=np.asarray(positions),
+                    count=len(rows),
+                    upright=len(rows) == 300 and not rows[-1]["fallen"],
+                )
+            )
+        ref, moved = pair
+        n = min(ref["count"], moved["count"])
+        response = moved["positions"][:n] - ref["positions"][:n]
+        held = response[200:250]
+        table.append(
+            dict(
+                delay_ms=delay,
+                rest_ticks=ref["count"],
+                lift_ticks=moved["count"],
+                upright_both=ref["upright"] and moved["upright"],
+                left_z_change_m=float(held[:, 0].mean()) if len(held) == 50 else None,
+                right_z_change_m=float(held[:, 1].mean()) if len(held) == 50 else None,
+            )
+        )
+    with wandb.init(
+        project=args.project,
+        group=os.environ.get("PM01_GROUP"),
+        name="PM01 paired virtual hand lift",
+        dir=str(args.output.parent),
+        mode="disabled" if args.no_wandb else "online",
+    ) as run:
+        write(
+            args.output,
+            dict(
+                policy=digest(args.policy),
+                adapter=digest(args.adapter),
+                headset_speed_mps=args.speed,
+                left_command_m=0.20,
+                scoring_interval_s=[4, 5],
+                cases=table,
+                wandb=run.url,
+            ),
+        )
+        if not args.no_wandb:
+            run.save(
+                str(args.output.resolve()),
+                base_path=str(args.output.parent.resolve()),
+                policy="now",
+            )
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    for name in ("work", "policy", "adapter", "output"):
+        p.add_argument("--" + name, type=Path, required=True)
+    p.add_argument("--planner", type=Path)
+    p.add_argument("--speed", type=float, default=0.65)
+    p.add_argument("--delays", type=int, nargs="+", choices=(0, 20, 40), default=[0, 20, 40])
+    p.add_argument("--project", default="GEAR_SONIC_PM01_EDU")
+    p.add_argument("--no-wandb", action="store_true")
+    a = p.parse_args()
+    os.environ["PM01_WORK"] = str(a.work.resolve())
+    a.output.parent.mkdir(parents=True, exist_ok=True)
+    measure(a)
+
+
+if __name__ == "__main__":
+    main()
