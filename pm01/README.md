@@ -137,3 +137,5 @@ With the same virtual headset traveling at 0.65 m/s, raising only the left contr
 python -m pm01.gesture_probe --work "$WORK" --policy "$POLICY" \
   --adapter "$WORK/modes/headset.pt" --hands position --output hand-response.json
 ```
+
+On a separate forward-reaching command of 12 cm at 20 ms delay, the same controller produced 9.82 cm of forward left-hand displacement. The right-hand difference was 2.1 mm, and both six-second trials stayed upright. [Forward reach](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/ld2n0loi)
