@@ -141,6 +141,19 @@ With a continuing running reference the fitted decoder met the speed and complet
 
 The native walking teacher updates internally at 100 Hz. Holding its converted SONIC targets at 50 Hz changes the simulated trajectory. Use `python -m pm01.native_action_fit --matched-reference` with the usual inputs to build the future reference from that same held-action rollout. Add `--prepare-only` to inspect training-only joint and root discrepancies, geometry, speed and saturation in `held_references.json` before fitting. Training replays each accepted initial state and checks the pose trace hash against its action labels. Both versions evaluate on the original held-out references and walking panel.
 
+To measure the effect of this change on the teacher, run `python -m pm01.held_reference_tracking --help`. The diagnostic scores the same post-action foot positions against each reference. With the original reference, all 15 training trajectories exceeded the 20 cm foot-error limit. With the reference from the held-action trajectory, all 15 stayed inside it. The median of the maximum foot errors fell from 55.1 to 11.2 cm. [Teacher traces and comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/7f2f929j)
+
+The table counts physical SONIC trials that ran for the full recording and met the measured forward-speed criterion. Each running column uses the same 12 validation references from two held-out initial states crossed with six simulator settings. The finite reference holds the last pose at the end of the preview. The continuing reference supplies another 0.9 seconds of running while scoring the same interval.
+
+| SONIC weights | Finite running | Continuing running | Standing starts | Walking reference starts | Other reference starts |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| General controller | 12/72 | 45/72 | 18/18 | 18/18 | 24/30 |
+| Running PPO candidate | 11/72 | 45/72 | 18/18 | 18/18 | 24/30 |
+| Leg outputs fitted to original references | 17/72 | 51/72 | 18/18 | 17/18 | 24/30 |
+| Leg outputs fitted to matched references | 21/72 | 53/72 | 13/18 | 12/18 | 22/30 |
+
+At zero command delay the matched fit increased continuing-reference speed passes from 1/24 to 11/24 against the general controller, while the number that finished fell from 23/24 to 12/24. At 20 ms the speed score fell from 22/24 to 20/24. The general controller remains selected for whole-body use. [Continuing and finite running](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/h6zb342x) · [Standing, walking and daily motions](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/t4yta5xe)
+
 ### Run, brake and hold in the EDU simulator
 
 The speed pipeline measures a commanded stop after evaluating the running student. It uses the parent controller if the student misses its running or retention criterion. Each invocation measures the current SDK and records the controller hash and results in `speed_teacher/teacher_selection.json`. To repeat the measurement separately, set `TEACHER` to the selected delayed native teacher directory and `POLICY` to the SONIC checkpoint.
