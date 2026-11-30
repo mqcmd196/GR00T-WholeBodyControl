@@ -61,6 +61,15 @@ To compare a newly distilled SONIC checkpoint with the two original students on 
 python -m pm01.teacher_validation --work "$WORK" --student-checkpoint "$STUDENT" --out "$EXT/student-sdk.json" --workers 4
 ```
 
+With the 12,000-update teacher and the same G1 initialization and 1,200 distillation updates, SONIC completed 319/612 trials with mean tracking time of 7.10 s. The previous student completed 246/612 in 6.11 s. Walking improved from 1 to 22/96 and new-subject BONES motions from 236 to 287/432. On other LAFAN motions the student completed 10/84 compared with its teacher's 20/84. The established simulation controller completed 439/612. [Student-only SDK evaluation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/p4nfi31l)
+
+To extend a completed teacher again, point `--from-continuation` at the previous continuation directory and give the new run its own output directory. The command checks the original recipe and motion data and resumes the teacher, critic, optimizer and scheduler at the completed update count.
+
+```bash
+python -m pm01.extend_teacher --work "$WORK" --from-continuation "$EXT" \
+  --out "$EXT_24K" --updates 24000 --keep-every 6000
+```
+
 ## Control the simulated PM01
 
 Set `WORK` to your own completed run. Select the eager checkpoint for the simulator tools. If you used an external SDK cache, set `PM01_SDK` to the same directory.

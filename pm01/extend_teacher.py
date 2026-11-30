@@ -20,27 +20,42 @@ def extend(args):
     recipe = read(work / "recipe.json")["settings"]
     if recipe["backend"] != "isaac" or recipe["training_config"] != digest(CONFIG / "training.yaml"):
         raise ValueError("The continuation needs the same Isaac teacher configuration as its parent")
-    source = work / "teacher/last.pt"
-    source_step = read(work / "teacher/complete.json")["updates"]
-    initial = torch.load(source, weights_only=True, map_location="cpu", mmap=True)
-    if initial["updates"] != source_step or source_step != recipe["updates"]["teacher"]:
-        raise ValueError("Parent checkpoint, completion receipt and recipe disagree")
     prepared = read(work / "prepared.json")
     for name, sha in prepared.items():
         if digest(work / name) != sha:
             raise ValueError(f"Prepared input differs from its receipt: {name}")
-    if args.updates <= source_step:
-        raise ValueError("--updates must exceed the completed teacher's cumulative update count")
     spec = dict(
-        parent=digest(source),
-        parent_updates=source_step,
-        target=args.updates,
         prepared=prepared,
         recipe=recipe,
         training_config=digest(work / "teacher/train.yaml"),
         sdk_drive=digest(work / "assets/sdk_drive.json"),
-        keep_every=args.keep_every,
     )
+    parent = work / "teacher"
+    expected_step = recipe["updates"]["teacher"]
+    if args.from_continuation:
+        origin = digest(parent / "last.pt")
+        parent = args.from_continuation
+        previous = read(parent / "continuation.json")["inputs"]
+        if (
+            previous.get("root_teacher", previous["parent"]) != origin
+            or any(previous[key] != value for key, value in spec.items())
+            or digest(parent / "initial.pt") != previous["parent"]
+        ):
+            raise ValueError("The completed continuation belongs to different teacher inputs")
+        spec["root_teacher"] = origin
+        expected_step = previous["target"]
+    source = parent / "last.pt"
+    receipt = read(parent / "complete.json")
+    source_step = receipt["updates"]
+    parent_digest = digest(source)
+    if "checkpoint_sha256" in receipt and receipt["checkpoint_sha256"] != parent_digest:
+        raise ValueError("The parent teacher differs from its completion record")
+    initial = torch.load(source, weights_only=True, map_location="cpu", mmap=True)
+    if initial["updates"] != source_step or source_step != expected_step:
+        raise ValueError("Parent checkpoint, completion receipt and declared target disagree")
+    if args.updates <= source_step:
+        raise ValueError("--updates must exceed the completed teacher's cumulative update count")
+    spec.update(parent=parent_digest, parent_updates=source_step, target=args.updates, keep_every=args.keep_every)
     plan = out / "continuation.json"
     if plan.exists():
         record = read(plan)
@@ -69,9 +84,14 @@ def extend(args):
     ):
         raise ValueError("Invalid PPO continuation state")
     complete = out / "complete.json"
-    if complete.exists() and read(complete)["updates"] == step == args.updates:
+    if complete.exists():
+        receipt = read(complete)
+        if receipt["updates"] != step or step != args.updates:
+            raise ValueError("Checkpoint and completion record disagree")
+        if "checkpoint_sha256" in receipt and digest(out / "last.pt") != receipt["checkpoint_sha256"]:
+            raise ValueError("Completed teacher checkpoint changed")
         return
-    if step == args.updates or complete.exists():
+    if step == args.updates:
         raise ValueError("Checkpoint and completion record disagree")
     cfg = OmegaConf.load(work / "teacher/train.yaml")
     cfg.algo.config.num_learning_iterations = args.updates - step
@@ -95,12 +115,14 @@ def extend(args):
     subprocess.run([sys.executable, "-m", "pm01.ppo"], cwd=REPO, env=env, check=True)
     if not complete.exists() or read(complete)["updates"] != args.updates:
         raise RuntimeError("Teacher exited without the requested cumulative updates")
+    write(complete, {**read(complete), "checkpoint_sha256": digest(out / "last.pt")})
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", required=True, type=Path, help="Completed original recipe")
     parser.add_argument("--out", required=True, type=Path, help="Separate directory for the continued teacher")
+    parser.add_argument("--from-continuation", type=Path, help="Resume the final checkpoint of a completed continuation")
     parser.add_argument("--updates", required=True, type=int, help="Cumulative teacher update target")
     parser.add_argument("--save-every", type=int, default=100)
     parser.add_argument("--keep-every", type=int, default=0, help="Retain a numbered checkpoint at this interval")
@@ -115,6 +137,10 @@ def main():
     args.work, args.out = args.work.resolve(), args.out.resolve()
     if args.out == args.work or args.work in args.out.parents:
         parser.error("--out must be outside the original work directory")
+    if args.from_continuation:
+        args.from_continuation = args.from_continuation.resolve()
+        if args.out.is_relative_to(args.from_continuation) or args.from_continuation.is_relative_to(args.out):
+            parser.error("--out and --from-continuation must be separate directories")
     os.environ["PM01_WORK"] = str(args.work)
     args.out.mkdir(exist_ok=True, parents=True)
     with (args.out / ".lock").open("a") as lock:
