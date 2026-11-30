@@ -9,18 +9,13 @@ import numpy as np
 import torch
 
 
-def run(a):
-    from pm01.paths import digest, read, write
-    from pm01.running import score_student
-    from pm01.sdk_training import train
-    from pm01.evaluate import evaluate
-    from pm01.modalities import load_actor
-    import wandb
+def reference_splits(bank):
+    from pm01.paths import digest, read
 
-    meta = read(a.bank / "bank.json")
+    meta = read(bank / "bank.json")
     table = meta["cases"]
-    train_file = a.bank / "train.pkl"
-    validation = a.bank / "validation.pkl"
+    train_file = bank / "train.pkl"
+    validation = bank / "validation.pkl"
     for split, path in [("train", train_file), ("validation", validation)]:
         if meta[split + "_sha256"] != digest(path):
             raise ValueError("Running reference library checksum mismatch")
@@ -35,6 +30,14 @@ def run(a):
         or starts(val_keys) & starts(train_keys)
     ):
         raise ValueError("Insufficient independently generated running trajectories")
+    return meta, train_keys, val_keys
+
+
+def run(a):
+    from pm01.paths import digest, read, write
+    from pm01.sdk_training import train
+
+    meta, train_keys, val_keys = reference_splits(a.bank)
     settings = dict(
         teacher=meta["teacher"],
         inputs=digest(a.bank / "bank.json"),
@@ -58,13 +61,23 @@ def run(a):
             not a.no_wandb,
             29201,
             32,
-            bank=train_file,
+            bank=a.bank / "train.pkl",
             weights=dict.fromkeys(train_keys, 1.0),
             warmstart=a.policy,
             speed_command=dict.fromkeys(train_keys, (2.2, 0.0)),
             retain=True,
         )
-    outcome = score_student(a, {k: dict(heading=0.0) for k in val_keys}, a.bank, len(train_keys))
+    validate_candidate(a, meta["cases"], val_keys, len(train_keys), settings["parent"])
+
+
+def validate_candidate(a, table, val_keys, training_clips, parent_sha):
+    import wandb
+    from pm01.evaluate import evaluate
+    from pm01.modalities import load_actor
+    from pm01.paths import digest, write
+    from pm01.running import score_student
+
+    outcome = score_student(a, {k: dict(heading=0.0) for k in val_keys}, a.bank, training_clips)
     motion_cases = outcome["cases"]
     reliable = {
         k
@@ -72,6 +85,7 @@ def run(a):
         if table[k]["qualified"]
         and all(r["passed"] for r in motion_cases if r["model"] == "candidate" and r["key"] == k)
     }
+    reliable_seeds = sorted({table[k]["seed"] for k in reliable})
     data = joblib.load(a.retention_library, mmap_mode="r")
     rows = [k for k in sorted(data) if "__A" in k]
     sample = np.random.default_rng(29202).permutation(rows)[:6].tolist()
@@ -106,13 +120,13 @@ def run(a):
             dest,
             dict(
                 running=outcome["passed"],
-                reliable_validation_seeds=sorted(starts(reliable)),
+                reliable_validation_seeds=reliable_seeds,
                 retention_coverage_complete=sufficient_coverage,
                 both_retained=retained,
                 retention=scores,
-                on_motion_validation=len(starts(reliable)) >= 2 and retained,
+                on_motion_validation=len(reliable_seeds) >= 2 and retained,
                 policy_sha256=digest(a.out / "last.pt"),
-                parent_sha256=settings["parent"],
+                parent_sha256=parent_sha,
                 wandb=run.url,
             ),
         )
