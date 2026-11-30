@@ -1,12 +1,70 @@
-# PM01 EDU simulation
+# EngineAI PM01 EDU in simulation
 
-Run from this repository with its GEAR-SONIC training environment (Isaac Lab, Isaac Sim, CUDA and PyTorch). The data conversion and serial-SDK evaluation additionally use MuJoCo, Mink, DAQP, SciPy, joblib and the pinned EngineAI GMR Python dependencies. Provide the BONES G1 CSV directory and the original LAFAN1 ZIP under their respective licenses.
+Start from the released G1 weights, original BONES and LAFAN1 recordings, and the official 24-joint EDU model. A single command prepares PM01 references, trains a direct-reference teacher, distills it into SONIC, fine-tunes the decoder with PPO, selects a controller on validation subjects, and exports it. With `--features all` it also fits SMPL and VR input encoders and exercises the released motion planner in the official serial MuJoCo model.
+
+## Environment and data
+
+Use Python 3.11, Git LFS, and the repository's SONIC training environment. Install Isaac Sim and Isaac Lab for the GPU backend. The tested versions were Isaac Sim 5.1, Isaac Lab 2.3.2.post1, PyTorch 2.7, MuJoCo 3.12, Mink 1.4, and ONNX Runtime 1.32. The serial CPU backend uses the same GEAR-SONIC Python models. Follow the [upstream training installation](../README.md#sonic-training).
 
 ```bash
-python -m pm01 --profile smoke --work /scratch/pm01-smoke \
-  --bones /datasets/bones --lafan /datasets/lafan1.zip
+git lfs pull
+pip install -e 'gear_sonic[training]'
+pip install 'git+https://github.com/engineai-robotics/GMR.git@71e02c0598f6d6c6fe1514bf1d69bc24e82f801e' \
+  'mink==1.4.0' 'mujoco==3.12.0' daqp onnxruntime huggingface_hub wandb
+python download_from_hf.py --training
 ```
 
-Use a fresh directory and `--profile full` for the larger recipe. Both recipes fetch the pinned public G1 weights, robot description and SDK, retarget the original motions, train the PM01 teacher with PPO, distill on simulated trajectories into the G1-initialized SONIC, refine the decoder with PPO and compare the resulting policies on held-out subjects in the official serial MuJoCo model. The smoke profile runs two updates per stage and exercises the interfaces. Full defaults are 48,000 / 8,000 / 6,000 updates with 1,024 environments. These are new training runs and their performance must be measured. The physics, assets and data partitions are part of the recipe. Past job directories are unnecessary.
+Supply a directory containing `g1/csv/…`, the original LAFAN1 ZIP with the BVH files at its root, and the paired `data/smpl_filtered/<motion>.pkl` files extracted by the download script. The public G1 checkpoint, planner ONNX, EngineAI robot description, SDK model and GMR revisions are pinned in the recipe. Local caches can be supplied with `--checkpoint`, `--planner`, `--description`, `--sdk` and `--gmr-source`. The output directory contains the checkpoints. Git contains the training code and the split manifest. [BONES-SEED](https://huggingface.co/datasets/bones-studio/seed) · [LAFAN1](https://github.com/ubisoft/ubisoft-laforge-animation-dataset) · [pinned GEAR-SONIC release](https://huggingface.co/nvidia/GEAR-SONIC/tree/6733128a3d8a523b1418b06bca3cdf61c8b0987f)
 
-`--through prepare` runs the CPU data stage only. Reuse the same arguments and work directory to continue under a new allocation. The last saved optimizer state resumes within a stage with fresh simulator episodes. The working directory must be shared across allocations. Set `--save-every` for checkpoint frequency. Configure W&B credentials in your environment. The three learning stages and the SDK evaluation use one W&B group. Use `--no-wandb` for a local run. The resulting TorchScript controller is `WORK/evaluation/pm01.pt`. Validation results include delay, damping, completion, survival time and the first tracking failure for each clip.
+## Train and evaluate
+
+Run from the checkout root in an allocated training environment. Set your W&B credentials before running, or pass `--no-wandb` for local logging.
+
+```bash
+python -m pm01 --work /scratch/pm01-smoke --profile smoke --features all \
+  --bones /datasets/bones --lafan /datasets/lafan1.zip --smpl-dir data/smpl_filtered
+```
+
+- **Smoke** runs two updates per stage. It uses a walk from each of two disjoint BONES subjects to verify retargeting, physics, training, export and inference. The extended input paths run on the newly trained controller.
+- **Full** uses `--profile full` and a new work directory. The default Isaac recipe uses 1,024 environments and 48,000 teacher / 8,000 distillation / 6,000 decoder PPO updates. The manifest lists 6,026 candidate training motions and 86 validation motions. The data stage records actual accepted motions and rejection reasons. This recipe consolidates the training stages. Reproducing the previously selected research controller's performance at full scale remains a separate experiment.
+- **CPU** uses `--backend sdk` to train and evaluate in serial MuJoCo. **Prepare only** uses `--through prepare`. Resume an interrupted run with its original arguments and work directory. Training restores saved weights and optimizer state with new simulator episodes. Use `--save-every` to set the checkpoint interval, and `--workers` to control retargeting parallelism.
+- **Isaac physics** assigns alternating environments to the nominal or SDK-clamped drive damping profile and uses SDK passive joint viscosity in half. The initialization reads the values back from PhysX.
+- **Evaluation** uses held-out subjects, 0/20/40 ms command delays and two damping configurations. The per-clip results include completion, survival and first failure. Check `evaluation/complete.json`, `evaluation/results.json`, the robot-reference TorchScript export `evaluation/pm01.pt`, and `modes/complete.json`. W&B links and hashes are in the stage receipts. Independent test data are reserved for final assessment.
+
+## Control the simulated PM01
+
+Set `WORK` to your own completed run. Select the eager checkpoint for the simulator tools. If you used an external SDK cache, set `PM01_SDK` to the same directory.
+
+```bash
+WORK=/scratch/pm01-smoke
+POLICY="$WORK/$(jq -r .selected "$WORK/evaluation/complete.json")/last.pt"
+```
+
+| Input | How to use it |
+| --- | --- |
+| Robot reference | Run `python -m pm01.sim --work "$WORK" --policy "$POLICY" --mode robot --key MOTION --output robot.json` with a validation key in `data/manifest.json`. |
+| SMPL-24 | Use the same command with `--mode smpl --smpl data/smpl_filtered/MOTION.pkl --adapter "$WORK/modes/smpl.pt"`. Raw pose sequences are supported as an NPZ with `pose_aa` of shape `(T,72)` in radians via `--packet`. The validation motion supplies the reset state and tracking score. Live mode starts from official standing. |
+| Headset and controllers | Pipe standing-space poses into `pm01.live`, as shown below. The first frame calibrates the left hand, right hand and headset. The default live path holds a neutral leg target. Add `--legs planner` to estimate speed and heading from headset motion and generate leg targets. Validation reports the headset-only case separately from the paired case with known lower-body motion. |
+| Motion planner | `python -m pm01.drive --work "$WORK" --policy "$POLICY" --input keyboard --output drive.json`. W/S change speed, A/D change heading, Space commands a stop and Q exits. Use `--input gamepad` with pygame and a local gamepad, or `--input script --commands commands.json` with rows `[time_s, speed_m_s, heading_rad]` for headless replay. The released planner predicts G1 poses, constrained IK maps them to PM01, and the decoder actuates the simulated robot. |
+
+For local three-point teleoperation, smoke-test with a virtual tracker. On a computer with SteamVR and the Python `openvr` binding, replace `virtual` with `steamvr` to read local tracked devices.
+
+```bash
+python -m pm01.vr_input --input virtual --seconds 10 | \
+  python -m pm01.live --work "$WORK" --policy "$POLICY" --mode vr \
+    --adapter "$WORK/modes/vr.pt" > simulation.jsonl
+```
+
+A custom tracker can send one JSON object per 20 ms simulation step with sequential `frame`, `openxr_position` (3×3 metres), and `openxr_xyzw` (3×4 unit quaternions). The order is left hand, right hand, head in standing space with Y up and forward along −Z. Live SMPL accepts `pose_aa` (72 values per frame, or 10×72 for lookahead) via `--mode smpl`. Each output frame reports the simulated joints, root position and fall status. Wall-clock throughput depends on the host. The virtual input and scripted planner paths can be exercised without peripherals.
+
+## Sustained running
+
+To evaluate fast commands, run the following on two different G1 source recordings. It generates separate training and validation trajectories, checks reference geometry and sustained velocity, trains the decoder output in SDK dynamics, and evaluates the parent and candidate with both damping settings at three command delays.
+
+```bash
+python -m pm01.running --work "$WORK" --policy "$POLICY" --retain --updates 256 \
+  --train-context /datasets/bones/g1/csv/TRAIN.csv \
+  --validation-context /datasets/bones/g1/csv/VALIDATION.csv --out "$WORK/run-speed"
+```
+
+`bank.json` reports reference speed. `outcome.json` reports measured robot speed along the commanded heading and the first physical tracking failure. The candidate must complete 10 seconds with median forward speed of at least 2.0 m/s and tenth-percentile speed of at least 1.7 m/s during seconds 3–9 on two unseen trajectories under all six conditions. Use `python -m pm01.speed_teacher --work "$WORK" --bank "$WORK/run-speed" --policy "$POLICY" --out "$WORK/speed-teacher"` to evaluate a separate simulation teacher. It uses leg Jacobians to correct ankle placement, fits the correction to training trajectories, and tests it on held-out runs. A successful specialist also needs a walking regression check before its actions can be distilled back into the general controller.

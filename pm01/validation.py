@@ -1,4 +1,5 @@
 """Select a checkpoint on held-out simulation trajectories and export the controller."""
+
 import joblib
 import numpy as np
 import torch
@@ -7,42 +8,69 @@ from pm01.paths import DATA, digest, write
 from pm01.models import build
 from pm01.evaluate import evaluate
 
+
 class Export(torch.nn.Module):
-    def __init__(self,actor):
+    def __init__(self, actor):
         super().__init__()
         self.actor = actor
-    def forward(self,x):
-        token = torch.cat([torch.ones_like(x[:,:1]),x[:,:630]],-1)
-        return self.actor({'actor_obs':x[:,630:].unsqueeze(1),'tokenizer':token.unsqueeze(1)}).squeeze(1)
+
+    def forward(self, x):
+        token = torch.cat([torch.ones_like(x[:, :1]), x[:, :630]], -1)
+        return self.actor(
+            {"actor_obs": x[:, 630:].unsqueeze(1), "tokenizer": token.unsqueeze(1)}
+        ).squeeze(1)
+
 
 @torch.inference_mode()
 def finish(work, group, project, no_wandb):
     torch.set_num_threads(1)
-    data = joblib.load(DATA/'validation.pkl')
+    data = joblib.load(DATA / "validation.pkl")
     actor = build(True).eval()
     results = {}
-    for stage in ('distill','finetune'):
-        path = work/stage/'last.pt'
-        actor.load_state_dict(torch.load(path,weights_only=True,map_location='cpu',mmap=True)['policy'])
-        cases = evaluate(actor,data)
-        score = (sum(row['completed'] for row in cases),float(np.mean([row['survival_s'] for row in cases])))
-        results[stage] = dict(checkpoint_sha256=digest(path),score=score,cases=cases)
-    selected = max(results,key=lambda s: results[s]['score'])
-    actor.load_state_dict(torch.load(work/selected/'last.pt',weights_only=True,map_location='cpu',mmap=True)['policy'])
-    out = work/'evaluation'
+    for stage in ("distill", "finetune"):
+        path = work / stage / "last.pt"
+        actor.load_state_dict(
+            torch.load(path, weights_only=True, map_location="cpu", mmap=True)["policy"]
+        )
+        cases = evaluate(actor, data)
+        score = (
+            sum(row["completed"] for row in cases),
+            float(np.mean([row["survival_s"] for row in cases])),
+        )
+        results[stage] = dict(checkpoint_sha256=digest(path), score=score, cases=cases)
+    selected = max(results, key=lambda s: results[s]["score"])
+    actor.load_state_dict(
+        torch.load(work / selected / "last.pt", weights_only=True, map_location="cpu", mmap=True)[
+            "policy"
+        ]
+    )
+    out = work / "evaluation"
     out.mkdir(exist_ok=True)
     model = Export(actor)
-    inputs = torch.zeros(1,1410)
-    compiled = torch.jit.trace(model,inputs)
-    compiled.save(str(out/'pm01.pt'))
+    inputs = torch.zeros(1, 1410)
+    compiled = torch.jit.trace(model, inputs)
+    compiled.save(str(out / "pm01.pt"))
     sample = torch.randn_like(inputs)
-    torch.testing.assert_close(torch.jit.load(str(out/'pm01.pt'))(sample),model(sample))
-    report = dict(selected=selected,validation=results,independent_test_used=False,export_sha256=digest(out/'pm01.pt'))
-    with wandb.init(project=project,group=group,name='pm01-sdk-validation',dir=str(out),
-                    mode='disabled' if no_wandb else 'online') as run:
-        for name,entry in results.items():
-            run.summary[name+'/completed'],run.summary[name+'/mean_seconds'] = entry['score']
-        write(out/'results.json',report)
+    torch.testing.assert_close(torch.jit.load(str(out / "pm01.pt"))(sample), model(sample))
+    report = dict(
+        selected=selected,
+        validation=results,
+        independent_test_used=False,
+        export_sha256=digest(out / "pm01.pt"),
+    )
+    with wandb.init(
+        project=project,
+        group=group,
+        name="pm01-sdk-validation",
+        dir=str(out),
+        mode="disabled" if no_wandb else "online",
+    ) as run:
+        for name, entry in results.items():
+            run.summary[name + "/completed"], run.summary[name + "/mean_seconds"] = entry["score"]
+        write(out / "results.json", report)
         if not no_wandb:
-            run.save(str(out/'results.json'),base_path=str(out),policy='now')
-        write(out/'complete.json',dict(selected=selected,url=run.url,results_sha256=digest(out/'results.json')))
+            run.save(str(out / "results.json"), base_path=str(out), policy="now")
+        write(
+            out / "complete.json",
+            dict(selected=selected, url=run.url, results_sha256=digest(out / "results.json")),
+        )

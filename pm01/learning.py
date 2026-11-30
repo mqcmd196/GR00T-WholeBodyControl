@@ -1,4 +1,5 @@
 """Isaac Lab PPO, episode-wise command latency and stage boundary checkpoints."""
+
 import os
 from pathlib import Path
 import torch
@@ -7,78 +8,145 @@ from gear_sonic.trl.trainer.ppo_trainer_aux_loss import TRLAuxLossPPOTrainer
 from pm01.paths import DATA, WORK, read, write
 from pm01.delay import TargetDelay
 
+
 def save(path, payload):
-    tmp = path.with_suffix('.tmp')
-    torch.save(payload,tmp)
+    tmp = path.with_suffix(".tmp")
+    torch.save(payload, tmp)
     tmp.replace(path)
 
+
 def setup_env(env, seed):
-    robot = env.env.scene['robot']
-    if abs(env.env.step_dt-.02)>1e-8 or robot.joint_names != env.env.action_manager.get_term('joint_pos')._joint_names:
-        raise ValueError('Incorrect control clock or action order')
-    delay = TargetDelay(robot.data.joint_pos,seed)
+    robot = env.env.scene["robot"]
+    if (
+        abs(env.env.step_dt - 0.02) > 1e-8
+        or robot.joint_names != env.env.action_manager.get_term("joint_pos")._joint_names
+    ):
+        raise ValueError("Incorrect control clock or action order")
+    from pm01.evaluate import SDKWalk, settings
+    from pm01.paths import SDK
+    from omegaconf import OmegaConf
+
+    sdk = SDKWalk(settings())
+    names = robot.joint_names
+    if set(names) != set(sdk.names):
+        raise ValueError("SDK and Isaac joint names differ")
+    kd = robot.data.joint_damping.clone()
+    clamp = OmegaConf.load(
+        SDK / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml"
+    ).joint_override_converter_param.damping_clamp
+    kd[1::2] = kd[1::2].clamp(*clamp)
+    (drive,) = robot.actuators.values()
+    if not drive.is_implicit_model or drive.damping.shape != kd.shape:
+        raise ValueError("Expected one implicit actuator group for all EDU joints")
+    drive.damping.copy_(kd)
+    robot.write_joint_damping_to_sim(kd)
+    view = robot.root_physx_view
+    torch.testing.assert_close(view.get_dof_dampings().to(kd.device), kd, rtol=0, atol=1e-5)
+    friction = view.get_dof_friction_properties().clone().to(kd.device)
+    passive = friction[:, :, 2].clone()
+    sdk_passive = kd.new_tensor([sdk.m.dof_damping[sdk.m.joint(name).dofadr[0]] for name in names])
+    passive[2::4] = sdk_passive
+    passive[3::4] = sdk_passive
+    robot.write_joint_viscous_friction_coefficient_to_sim(passive)
+    actual = view.get_dof_friction_properties().to(kd.device)
+    torch.testing.assert_close(actual[:, :, 2], passive, rtol=0, atol=1e-6)
+    torch.testing.assert_close(actual[:, :, :2], friction[:, :, :2], rtol=0, atol=1e-6)
+    records = dict(
+        envs=len(kd),
+        joint_names=list(names),
+        sdk_passive=sdk_passive.tolist(),
+        counts=[len(kd[i::4]) for i in range(4)],
+        verified=True,
+    )
+    write(Path(os.environ["PM01_STAGE_DIR"]) / "drive_profiles.json", records)
+    delay = TargetDelay(robot.data.joint_pos, seed)
     delay.install(env)
     lib = env.motion_command.motion_lib
     lib.load_all_motions()
-    rows = {r['key']:r['weight'] for r in read(DATA/'manifest.json')['clips'] if r['split']=='train'}
-    if set(rows)!=set(lib.curr_motion_keys):
-        raise ValueError('Motion sampling manifest does not match training library')
+    rows = {
+        r["key"]: r["weight"]
+        for r in read(DATA / "manifest.json")["clips"]
+        if r["split"] == "train"
+    }
+    if set(rows) != set(lib.curr_motion_keys):
+        raise ValueError("Motion sampling manifest does not match training library")
     weights = lib._sampling_batch_prob.new_tensor([rows[k] for k in lib.curr_motion_keys])
     weights /= weights.sum()
     lib._sampling_batch_prob = weights
     lib._sampling_prob[lib._curr_motion_ids] = weights
 
+
 class Trainer(TRLAuxLossPPOTrainer):
     def create_optimizer(self):
-        if self.optimizer is None and os.environ['PM01_STAGE']=='finetune':
+        if self.optimizer is None and os.environ["PM01_STAGE"] == "finetune":
             policy = self.model.policy
-            policy.load_state_dict(torch.load(WORK/'distill/last.pt', map_location='cpu', weights_only=True)['policy'],strict=True)
+            policy.load_state_dict(
+                torch.load(WORK / "distill/last.pt", map_location="cpu", weights_only=True)[
+                    "policy"
+                ],
+                strict=True,
+            )
             policy.actor_module.encoders.requires_grad_(False)
             policy.std.requires_grad_(False)
         return super().create_optimizer()
 
+
 class StageCallback(TrainerCallback):
-    def on_train_begin(self,args,state,control,**kw):
-        self.out = Path(os.environ['PM01_STAGE_DIR'])
-        setup_env(kw['env'],args.seed)
+    def on_train_begin(self, args, state, control, **kw):
+        self.out = Path(os.environ["PM01_STAGE_DIR"])
+        setup_env(kw["env"], args.seed)
         import wandb
-        self.run = wandb.init(project=os.environ['PM01_PROJECT'],group=os.environ['PM01_GROUP'],
-                              id=os.environ['PM01_GROUP']+'-'+os.environ['PM01_STAGE'],resume='allow',
-                              dir=str(self.out),name='pm01-'+os.environ['PM01_STAGE'],
-                              mode='online' if os.environ['PM01_WANDB']=='1' else 'disabled')
+
+        self.run = wandb.init(
+            project=os.environ["PM01_PROJECT"],
+            group=os.environ["PM01_GROUP"],
+            id=os.environ["PM01_GROUP"] + "-" + os.environ["PM01_STAGE"],
+            resume="allow",
+            dir=str(self.out),
+            name="pm01-" + os.environ["PM01_STAGE"],
+            mode="online" if os.environ["PM01_WANDB"] == "1" else "disabled",
+        )
         self.finished = False
         self.offset = 0
-        if (self.out/'last.pt').exists():
-            p = torch.load(self.out/'last.pt',weights_only=True,map_location='cpu')
-            kw['model'].policy.load_state_dict(p['policy'])
-            kw['model'].value_model.load_state_dict(p['critic'])
-            kw['optimizer'].load_state_dict(p['optimizer'])
-            kw['lr_scheduler'].load_state_dict(p['scheduler'])
-            self.offset = p['updates']
+        if (self.out / "last.pt").exists():
+            p = torch.load(self.out / "last.pt", weights_only=True, map_location="cpu")
+            kw["model"].policy.load_state_dict(p["policy"])
+            kw["model"].value_model.load_state_dict(p["critic"])
+            kw["optimizer"].load_state_dict(p["optimizer"])
+            kw["lr_scheduler"].load_state_dict(p["scheduler"])
+            self.offset = p["updates"]
         else:
-            self.persist(0,kw,'initial.pt')
+            self.persist(0, kw, "initial.pt")
 
     def persist(self, step, kw, name):
-        save(self.out/name,dict(policy=kw['model'].policy.state_dict(),critic=kw['model'].value_model.state_dict(),
-             optimizer=kw['optimizer'].state_dict(),scheduler=kw['lr_scheduler'].state_dict(),updates=step))
+        save(
+            self.out / name,
+            dict(
+                policy=kw["model"].policy.state_dict(),
+                critic=kw["model"].value_model.state_dict(),
+                optimizer=kw["optimizer"].state_dict(),
+                scheduler=kw["lr_scheduler"].state_dict(),
+                updates=step,
+            ),
+        )
 
-    def on_step_end(self,args,state,control,**kw):
-        step = self.offset+state.global_step
-        if step%int(os.environ['PM01_SAVE_EVERY'])==0:
-            self.persist(step,kw,'last.pt')
-        write(self.out/'progress.json',dict(updates=step))
-        if state.global_step>=state.max_steps:
-            self.on_train_end(args,state,control,**kw)
+    def on_step_end(self, args, state, control, **kw):
+        step = self.offset + state.global_step
+        if step % int(os.environ["PM01_SAVE_EVERY"]) == 0:
+            self.persist(step, kw, "last.pt")
+        write(self.out / "progress.json", dict(updates=step))
+        if state.global_step >= state.max_steps:
+            self.on_train_end(args, state, control, **kw)
 
-    def on_log(self,args,state,control,logs=None,**kw):
-        if logs and hasattr(self,'run'):
-            self.run.log(dict(update=self.offset+state.global_step,**logs))
+    def on_log(self, args, state, control, logs=None, **kw):
+        if logs and hasattr(self, "run"):
+            self.run.log(dict(update=self.offset + state.global_step, **logs))
 
-    def on_train_end(self,args,state,control,**kw):
+    def on_train_end(self, args, state, control, **kw):
         if self.finished:
             return
         self.finished = True
-        step = self.offset+state.global_step
-        self.persist(step,kw,'last.pt')
-        write(self.out/'complete.json',dict(updates=step,wandb_url=self.run.url))
+        step = self.offset + state.global_step
+        self.persist(step, kw, "last.pt")
+        write(self.out / "complete.json", dict(updates=step, wandb_url=self.run.url))
         self.run.finish()

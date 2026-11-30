@@ -1,4 +1,5 @@
 """Collision constraints that also recover small nonlinear IK penetrations."""
+
 import mink
 import mujoco
 import numpy as np
@@ -13,8 +14,11 @@ class RecoveringCollisionLimit(mink.CollisionAvoidanceLimit):
         # on the next solve, and still check the exact geometry after integration.
         for index in np.flatnonzero(np.isfinite(constraint.h)):
             a, b = self.geom_id_pairs[index]
-            distance = mujoco.mj_geomDistance(self.model, configuration.data, a, b,
-                                              self.collision_detection_distance, None)
+            distance = mujoco.mj_geomDistance(
+                self.model, configuration.data, a, b, self.collision_detection_distance, None
+            )
             if distance < self.minimum_distance_from_collisions:
-                constraint.h[index] = -self.gain * (self.minimum_distance_from_collisions - distance)
+                constraint.h[index] = -self.gain * (
+                    self.minimum_distance_from_collisions - distance
+                )
         return constraint

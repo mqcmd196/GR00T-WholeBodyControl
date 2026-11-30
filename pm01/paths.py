@@ -1,4 +1,5 @@
 """Logical artifact paths shared by a single independent training run."""
+
 import hashlib
 import json
 import os

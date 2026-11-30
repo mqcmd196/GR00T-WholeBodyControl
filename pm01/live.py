@@ -1,78 +1,118 @@
 """Step a serial-SDK PM01 at 50 Hz using SMPL or headset/controller input on stdin."""
+
 import argparse
 from collections import deque
 import json
 import os
 from pathlib import Path
 import sys
-import time
 import numpy as np
 import torch
 
+
 def play(args):
-    import mujoco
-    from pm01.evaluate import SDKWalk,OfficialStand,settings,stand_pose
-    from pm01.modalities import ModeController,load_actor,smpl_features,vr_features
+    from pm01.evaluate import SDKWalk, OfficialStand, settings, stand_pose
+    from pm01.modalities import ModeController, load_actor, smpl_features, vr_features
     from pm01.paths import digest
-    from pm01.plant import standing_reference,advance
+    from pm01.plant import standing_reference, advance
+
     torch.set_num_threads(1)
     cfg = settings()
     sdk = SDKWalk(cfg)
-    stand = OfficialStand(cfg,stand_pose(sdk.names))
+    stand = OfficialStand(cfg, stand_pose(sdk.names))
     ref = standing_reference(sdk)
     d = stand.init(ref)
-    actor = ModeController(load_actor(args.policy),args.mode).eval()
+    actor = ModeController(load_actor(args.policy), args.mode).eval()
     if args.adapter:
-        ck = torch.load(args.adapter,map_location='cpu',weights_only=True)
-        if ck['mode']!=args.mode or ck['controller']!=digest(args.policy):
-            raise ValueError('Adapter was trained for a different controller')
-        actor.encoder.load_state_dict(ck['encoder'])
-    from pm01.modalities import VRCalibration
-    calibration = VRCalibration() if args.mode=='vr' else None
+        ck = torch.load(args.adapter, map_location="cpu", weights_only=True)
+        if ck["mode"] != args.mode or ck["controller"] != digest(args.policy):
+            raise ValueError("Adapter was trained for a different controller")
+        actor.encoder.load_state_dict(ck["encoder"])
+    from pm01.vr_legs import HeadsetControl
+    from pm01.planner import Planner
+
+    calibration = (
+        HeadsetControl(Planner(args.planner) if args.legs == "planner" else None)
+        if args.mode == "vr"
+        else None
+    )
     history = [deque(maxlen=10) for _ in range(5)]
-    fifo = deque([d.qpos[sdk.q].copy() for _ in range(args.delay_ms//20)])
+    fifo = deque([d.qpos[sdk.q].copy() for _ in range(args.delay_ms // 20)])
     previous = np.zeros(24)
     seq = -1
     for line in sys.stdin:
         packet = json.loads(line)
-        if packet['frame']!=seq+1:
-            raise ValueError('Missing or out-of-order 50 Hz input frame')
-        seq = packet['frame']
+        if packet["frame"] != seq + 1:
+            raise ValueError("Missing or out-of-order 50 Hz input frame")
+        seq = packet["frame"]
         base = d.xquat[sdk.base].copy()
-        if args.mode=='vr':
-            if 'openxr_position' in packet:
-                calibrated=calibration.packet(packet['openxr_position'],packet['openxr_xyzw'],base)
-                packet={**calibrated,**packet}
-            x = vr_features(packet['position'],packet['rotation'],packet['root_wxyz'],base,packet['lower_q'],packet['lower_dq'])
-        elif 'pose_aa' in packet:
+        if args.mode == "vr":
+            if "openxr_position" in packet:
+                calibrated = calibration.packet(
+                    packet["openxr_position"], packet["openxr_xyzw"], base
+                )
+                packet = {**calibrated, **packet}
+            x = vr_features(
+                packet["position"],
+                packet["rotation"],
+                packet["root_wxyz"],
+                base,
+                packet["lower_q"],
+                packet["lower_dq"],
+            )
+        elif "pose_aa" in packet:
             from pm01.modalities import smpl_axis_angle
-            pose=np.asarray(packet['pose_aa'])
-            if pose.shape==(72,): pose=np.repeat(pose[None],10,axis=0)
-            joints,quat=smpl_axis_angle(pose)
-            x=smpl_features(joints,quat,base,packet.get('wrist'))
+
+            pose = np.asarray(packet["pose_aa"])
+            if pose.shape == (72,):
+                pose = np.repeat(pose[None], 10, axis=0)
+            joints, quat = smpl_axis_angle(pose)
+            x = smpl_features(joints, quat, base, packet.get("wrist"))
         else:
-            x = smpl_features(packet['local_joints'],packet['root_wxyz'],base,packet.get('wrist'))
-        obs = sdk.observations(d,ref,0,previous,history)
+            x = smpl_features(
+                packet["local_joints"], packet["root_wxyz"], base, packet.get("wrist")
+            )
+        obs = sdk.observations(d, ref, 0, previous, history)
         with torch.inference_mode():
-            previous = actor(torch.from_numpy(x)[None],obs['actor_obs']).numpy().reshape(24).clip(-20,20)
-        advance(sdk,d,previous,fifo)
-        upright = d.xmat[sdk.base,8]
-        fallen = bool(d.qpos[2]<.45 or upright<.5)
-        print(json.dumps(dict(frame=seq,sim_time_s=d.time,root_xyz=d.qpos[:3].tolist(),
-                              q=d.qpos[sdk.q].tolist(),fallen=fallen),allow_nan=False),flush=True)
+            previous = (
+                actor(torch.from_numpy(x)[None], obs["actor_obs"]).numpy().reshape(24).clip(-20, 20)
+            )
+        advance(sdk, d, previous, fifo)
+        upright = d.xmat[sdk.base, 8]
+        fallen = bool(d.qpos[2] < 0.45 or upright < 0.5)
+        print(
+            json.dumps(
+                dict(
+                    frame=seq,
+                    sim_time_s=d.time,
+                    root_xyz=d.qpos[:3].tolist(),
+                    q=d.qpos[sdk.q].tolist(),
+                    fallen=fallen,
+                ),
+                allow_nan=False,
+            ),
+            flush=True,
+        )
         if fallen:
             break
 
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--work',type=Path,required=True)
-    p.add_argument('--sdk',type=Path)
-    p.add_argument('--policy',type=Path,required=True)
-    p.add_argument('--mode',choices=['smpl','vr'],required=True)
-    p.add_argument('--adapter',type=Path)
-    p.add_argument('--delay-ms',type=int,choices=[0,20,40],default=0)
-    a=p.parse_args()
-    os.environ['PM01_WORK']=str(a.work.resolve())
-    if a.sdk: os.environ['PM01_SDK']=str(a.sdk.resolve())
+    p.add_argument("--work", type=Path, required=True)
+    p.add_argument("--sdk", type=Path)
+    p.add_argument("--policy", type=Path, required=True)
+    p.add_argument("--mode", choices=["smpl", "vr"], required=True)
+    p.add_argument("--adapter", type=Path)
+    p.add_argument("--legs", choices=("neutral", "planner"), default="neutral")
+    p.add_argument("--planner", type=Path, help="Optional local pinned planner ONNX")
+    p.add_argument("--delay-ms", type=int, choices=[0, 20, 40], default=0)
+    a = p.parse_args()
+    os.environ["PM01_WORK"] = str(a.work.resolve())
+    if a.sdk:
+        os.environ["PM01_SDK"] = str(a.sdk.resolve())
     play(a)
-if __name__=='__main__':main()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,9 @@
 """Online DAgger with a fixed PM01 teacher on student-visited physical states."""
+
 import os
 import sys
 from pathlib import Path
+
 
 def train():
     from types import SimpleNamespace
@@ -14,59 +16,80 @@ def train():
     from pm01.models import build, project
     from pm01.learning import setup_env, save
     from pm01.sonic_action_imitation import train_rollout
-    out = Path(os.environ['PM01_STAGE_DIR'])
-    cfg = OmegaConf.load(out/'train.yaml')
+
+    out = Path(os.environ["PM01_STAGE_DIR"])
+    cfg = OmegaConf.load(out / "train.yaml")
     np.random.seed(cfg.seed)
     torch.manual_seed(cfg.seed)
-    env = create_manager_env(cfg,'cuda:0',SimpleNamespace(headless=True))
-    setup_env(env,cfg.seed)
+    env = create_manager_env(cfg, "cuda:0", SimpleNamespace(headless=True))
+    setup_env(env, cfg.seed)
     from gear_sonic.utils.obs_utils import get_group_term_obs_shape
+
     raw = env.env
     env_cfg = env.config
     observation = env.reset(flatten_dict_obs=False)
-    for name,group in [('actor_obs','policy'),('critic_obs','critic')]:
-        env_cfg.obs.obs_dims[name] = env_cfg.robot.algo_obs_dim_dict[name] = raw.observation_space[group].shape[-1]
+    for name, group in [("actor_obs", "policy"), ("critic_obs", "critic")]:
+        env_cfg.obs.obs_dims[name] = env_cfg.robot.algo_obs_dim_dict[name] = raw.observation_space[
+            group
+        ].shape[-1]
     for group in raw.observation_space:
-        if group in ('policy','critic'):
+        if group in ("policy", "critic"):
             continue
-        shapes,names,size = get_group_term_obs_shape(observation,group)
+        shapes, names, size = get_group_term_obs_shape(observation, group)
         env_cfg.obs.group_obs_dims[group] = shapes
         env_cfg.obs.group_obs_names[group] = names
         env_cfg.obs.obs_dims[group] = env_cfg.robot.algo_obs_dim_dict[group] = size
     env_cfg.robot.actions_dim = raw.action_space.shape[-1]
-    teacher = build(False,env_cfg)
-    teacher.load_state_dict(torch.load(WORK/'teacher/last.pt',weights_only=True,map_location='cpu')['policy'])
-    teacher = teacher.requires_grad_(False).to('cuda').eval()
-    student = build(True,env_cfg)
-    project(student,cfg.algo.config.actor.backbone)
-    student.to('cuda')
-    optimizer = torch.optim.AdamW([p for p in student.parameters() if p.requires_grad],lr=1e-4)
+    teacher = build(False, env_cfg)
+    teacher.load_state_dict(
+        torch.load(WORK / "teacher/last.pt", weights_only=True, map_location="cpu")["policy"]
+    )
+    teacher = teacher.requires_grad_(False).to("cuda").eval()
+    student = build(True, env_cfg)
+    project(student, cfg.algo.config.actor.backbone)
+    student.to("cuda")
+    optimizer = torch.optim.AdamW([p for p in student.parameters() if p.requires_grad], lr=1e-4)
     offset = 0
-    if (out/'last.pt').exists():
-        last = torch.load(out/'last.pt',weights_only=True,map_location='cpu')
-        student.load_state_dict(last['policy'])
-        optimizer.load_state_dict(last['optimizer'])
-        offset = last['updates']
-    def store(name,step):
-        save(out/name,dict(policy=student.state_dict(),optimizer=optimizer.state_dict(),updates=step))
+    if (out / "last.pt").exists():
+        last = torch.load(out / "last.pt", weights_only=True, map_location="cpu")
+        student.load_state_dict(last["policy"])
+        optimizer.load_state_dict(last["optimizer"])
+        offset = last["updates"]
+
+    def store(name, step):
+        save(
+            out / name,
+            dict(policy=student.state_dict(), optimizer=optimizer.state_dict(), updates=step),
+        )
+
     if not offset:
-        store('initial.pt',0)
+        store("initial.pt", 0)
     obs = env.reset()
-    teacher_envs = torch.ones(env.env.num_envs,device='cuda',dtype=torch.bool)
-    limit = int(os.environ['PM01_TOTAL'])
-    with wandb.init(project=cfg.project_name,group=os.environ['PM01_GROUP'],dir=str(out),
-                    name='pm01-distill',mode='online' if cfg.use_wandb else 'disabled') as run:
-        for step in range(offset+1,limit+1):
-            probability = .95*max(0.,1-(step-1)/max(1,int(.8*limit)))
-            obs,teacher_envs,metrics = train_rollout(env,teacher,student,optimizer,obs,teacher_envs,teacher_probability=probability)
-            run.log(dict(update=step,**metrics))
-            if step%int(os.environ['PM01_SAVE_EVERY'])==0 or step==limit:
-                store('last.pt',step)
-                write(out/'progress.json',dict(updates=step,**metrics))
-        write(out/'complete.json',dict(updates=limit,wandb_url=run.url))
-if __name__=='__main__':
+    teacher_envs = torch.ones(env.env.num_envs, device="cuda", dtype=torch.bool)
+    limit = int(os.environ["PM01_TOTAL"])
+    with wandb.init(
+        project=cfg.project_name,
+        group=os.environ["PM01_GROUP"],
+        dir=str(out),
+        name="pm01-distill",
+        mode="online" if cfg.use_wandb else "disabled",
+    ) as run:
+        for step in range(offset + 1, limit + 1):
+            probability = 0.95 * max(0.0, 1 - (step - 1) / max(1, int(0.8 * limit)))
+            obs, teacher_envs, metrics = train_rollout(
+                env, teacher, student, optimizer, obs, teacher_envs, teacher_probability=probability
+            )
+            run.log(dict(update=step, **metrics))
+            if step % int(os.environ["PM01_SAVE_EVERY"]) == 0 or step == limit:
+                store("last.pt", step)
+                write(out / "progress.json", dict(updates=step, **metrics))
+        write(out / "complete.json", dict(updates=limit, wandb_url=run.url))
+
+
+if __name__ == "__main__":
     import traceback
     from isaaclab.app import AppLauncher
+
     app = AppLauncher(headless=True)
     try:
         train()

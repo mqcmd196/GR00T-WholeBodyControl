@@ -303,6 +303,8 @@ SONIC includes a kinematic planner for real-time locomotion generation — choos
 
 ## SONIC Training
 
+The PM01 branch includes an end-to-end training recipe and simulator controls for EngineAI PM01 EDU. [PM01 training, SMPL, VR and planner instructions](pm01/README.md)
+
 SONIC can be trained from scratch on the [Bones-SEED](https://huggingface.co/datasets/bones-studio/seed)
 motion capture dataset (142K+ motions, ~288 hours, Unitree G1 retargeted), or finetuned
 from the released checkpoint on [Hugging Face](https://huggingface.co/nvidia/GEAR-SONIC).
