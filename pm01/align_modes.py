@@ -120,14 +120,6 @@ def fit(args):
         policy.load_adapter(ck)
     policy.to(args.device)
     optimizer = torch.optim.AdamW(policy.encoder.parameters(), lr=args.lr)
-    features, targets = [], []
-    for row in selected:
-        x, ref = samples(row, data[row["key"]], args, g, order, rng)
-        with torch.no_grad():
-            latents = actor.actor_module.encoders["g1"].module(ref.to(args.device))
-        features.append(x)
-        targets.append(latents.detach().cpu())
-    x, y = torch.cat(features).to(args.device), torch.cat(targets).to(args.device)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     sha = digest(args.policy)
     with wandb.init(
@@ -137,6 +129,18 @@ def fit(args):
         dir=str(args.output.parent),
         mode="disabled" if args.no_wandb else "online",
     ) as run:
+        features, targets = [], []
+        sampled_frames = 0
+        for i, row in enumerate(selected, 1):
+            x, ref = samples(row, data[row["key"]], args, g, order, rng)
+            with torch.no_grad():
+                latents = actor.actor_module.encoders["g1"].module(ref.to(args.device))
+            features.append(x)
+            targets.append(latents.detach().cpu())
+            sampled_frames += len(x)
+            if i % 64 == 0 or i == len(selected):
+                run.log(dict(sampled_clips=i, sampled_frames=sampled_frames))
+        x, y = torch.cat(features).to(args.device), torch.cat(targets).to(args.device)
         for step in range(args.steps + 1):
             ix = torch.randint(len(y), (min(256, len(y)),), device=x.device)
             pred = policy.encoder(x[ix])
