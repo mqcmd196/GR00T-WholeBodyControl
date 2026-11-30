@@ -1,0 +1,60 @@
+quantizer:
+  _target_: vector_quantize_pytorch.FSQ
+encoders:
+  g1:
+    inputs:
+    - command_multi_future_nonflat
+    - motion_anchor_ori_b_mf_nonflat
+    - command_multi_future_root_transforms_nonflat
+    params:
+      _target_: gear_sonic.trl.modules.base_module.BaseModule
+      input_dim: null
+      output_dim: null
+      num_input_temporal_dims: ${manager_env.commands.motion.num_future_frames}
+      num_output_temporal_dims: ${algo.config.actor.backbone.max_num_tokens}
+      module_config_dict:
+        layer_config:
+          type: MLP
+          hidden_dims:
+          - 2048
+          - 1024
+          - 512
+          - 512
+          activation: SiLU
+decoders:
+  g1_dyn:
+    inputs:
+    - token_flattened
+    - proprioception
+    outputs:
+    - action
+    has_temporal_dim: false
+    params:
+      _target_: gear_sonic.trl.modules.base_module.BaseModule
+      input_dim: null
+      output_dim: null
+      num_input_temporal_dims: null
+      num_output_temporal_dims: null
+      module_config_dict:
+        layer_config:
+          type: MLP
+          hidden_dims:
+          - 2048
+          - 2048
+          - 1024
+          - 1024
+          - 512
+          - 512
+          activation: SiLU
+_target_: gear_sonic.trl.modules.universal_token_modules.UniversalTokenModule
+num_future_frames: ${manager_env.commands.motion.num_future_frames}
+proprioception_features:
+- actor_obs
+encoder_sample_probs: ${manager_env.commands.motion.encoder_sample_probs}
+num_fsq_levels: 32
+fsq_level_list: 32
+max_num_tokens: 2
+aux_loss_func: {}
+aux_loss_coef: {}
+reencode_smpl_g1_recon: false
+freeze_quantizer: true

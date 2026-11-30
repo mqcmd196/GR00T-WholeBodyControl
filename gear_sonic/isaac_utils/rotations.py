@@ -230,7 +230,8 @@ def slerp(q0, q1, t):
     neg_mask_expanded = neg_mask.unsqueeze(-1).expand_as(q1)
     q1 = torch.where(neg_mask_expanded, -q1, q1)
 
-    cos_half_theta = torch.abs(cos_half_theta)
+    # Keep the trigonometric branch finite even for equal quaternions.
+    cos_half_theta = torch.abs(cos_half_theta).clamp(max=1.0 - 1e-7)
     cos_half_theta = torch.unsqueeze(cos_half_theta, dim=-1)
 
     half_theta = torch.acos(cos_half_theta)
@@ -241,10 +242,13 @@ def slerp(q0, q1, t):
 
     new_q = ratioA * q0 + ratioB * q1
 
-    new_q = torch.where(torch.abs(sin_half_theta) < 0.001, 0.5 * q0 + 0.5 * q1, new_q)
-    new_q = torch.where(torch.abs(cos_half_theta) >= 1, q0, new_q)
+    # The small-angle limit is normalized linear interpolation at t, not
+    # an unconditional midpoint (which even changed the t=0 endpoint).
+    linear_q = (1 - t) * q0 + t * q1
+    linear_q = linear_q / torch.norm(linear_q, dim=-1, keepdim=True).clamp_min(1e-9)
+    new_q = torch.where(torch.abs(sin_half_theta) < 0.001, linear_q, new_q)
 
-    return new_q
+    return new_q / torch.norm(new_q, dim=-1, keepdim=True).clamp_min(1e-9)
 
 
 @torch.jit.script

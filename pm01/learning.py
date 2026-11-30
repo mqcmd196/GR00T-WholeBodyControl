@@ -1,0 +1,68 @@
+"""Isaac Lab PPO, episode-wise command latency and stage boundary checkpoints."""
+import os
+from pathlib import Path
+import torch
+from transformers import TrainerCallback
+from gear_sonic.trl.trainer.ppo_trainer_aux_loss import TRLAuxLossPPOTrainer
+from pm01.paths import DATA, WORK, read, write
+from pm01.delay import TargetDelay
+
+def save(path, payload):
+    tmp = path.with_suffix('.tmp')
+    torch.save(payload,tmp)
+    tmp.replace(path)
+
+def setup_env(env, seed):
+    robot = env.env.scene['robot']
+    if abs(env.env.step_dt-.02)>1e-8 or robot.joint_names != env.env.action_manager.get_term('joint_pos')._joint_names:
+        raise ValueError('Incorrect control clock or action order')
+    delay = TargetDelay(robot.data.joint_pos,seed)
+    delay.install(env)
+    lib = env.motion_command.motion_lib
+    lib.load_all_motions()
+    rows = {r['key']:r['weight'] for r in read(DATA/'manifest.json')['clips'] if r['split']=='train'}
+    if set(rows)!=set(lib.curr_motion_keys):
+        raise ValueError('Motion sampling manifest does not match training library')
+    weights = lib._sampling_batch_prob.new_tensor([rows[k] for k in lib.curr_motion_keys])
+    weights /= weights.sum()
+    lib._sampling_batch_prob = weights
+    lib._sampling_prob[lib._curr_motion_ids] = weights
+
+class Trainer(TRLAuxLossPPOTrainer):
+    def create_optimizer(self):
+        if self.optimizer is None and os.environ['PM01_STAGE']=='finetune':
+            policy = self.model.policy
+            policy.load_state_dict(torch.load(WORK/'distill/last.pt', map_location='cpu', weights_only=True)['policy'],strict=True)
+            policy.actor_module.encoders.requires_grad_(False)
+            policy.std.requires_grad_(False)
+        return super().create_optimizer()
+
+class StageCallback(TrainerCallback):
+    def on_train_begin(self,args,state,control,**kw):
+        self.out = Path(os.environ['PM01_STAGE_DIR'])
+        setup_env(kw['env'],args.seed)
+        self.offset = 0
+        if (self.out/'last.pt').exists():
+            p = torch.load(self.out/'last.pt',weights_only=True,map_location='cpu')
+            kw['model'].policy.load_state_dict(p['policy'])
+            kw['model'].value_model.load_state_dict(p['critic'])
+            kw['optimizer'].load_state_dict(p['optimizer'])
+            kw['lr_scheduler'].load_state_dict(p['scheduler'])
+            self.offset = p['updates']
+        else:
+            self.persist(0,kw,'initial.pt')
+
+    def persist(self, step, kw, name):
+        save(self.out/name,dict(policy=kw['model'].policy.state_dict(),critic=kw['model'].value_model.state_dict(),
+             optimizer=kw['optimizer'].state_dict(),scheduler=kw['lr_scheduler'].state_dict(),updates=step))
+
+    def on_step_end(self,args,state,control,**kw):
+        step = self.offset+state.global_step
+        if step%int(os.environ['PM01_SAVE_EVERY'])==0:
+            self.persist(step,kw,'last.pt')
+        write(self.out/'progress.json',dict(updates=step))
+
+    def on_train_end(self,args,state,control,**kw):
+        step = self.offset+state.global_step
+        self.persist(step,kw,'last.pt')
+        write(self.out/'complete.json',dict(updates=step))

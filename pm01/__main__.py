@@ -1,0 +1,107 @@
+"""Run the PM01 simulation training recipe from original motion inputs."""
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+import uuid
+
+STAGES = ('prepare','teacher','distill','finetune','evaluate')
+
+def run(args):
+    from omegaconf import OmegaConf
+    from pm01.paths import ASSETS, CONFIG, DATA, REPO, WORK, digest, read, write
+    from pm01.sources import G1_SHA
+    counts = (2,2,2) if args.profile=='smoke' else (48000,8000,6000)
+    counts = dict(zip(STAGES[1:4],counts))
+    counts.update({s:getattr(args,s+'_updates') for s in counts if getattr(args,s+'_updates') is not None})
+    num_envs = args.envs or (32 if args.profile=='smoke' else 1024)
+    if min(*counts.values(),num_envs,args.workers,args.save_every)<1:
+        raise ValueError('Training sizes must be positive')
+    spec = dict(profile=args.profile,updates=counts,num_envs=num_envs,seed=args.seed,
+                motion_index=digest(CONFIG/'motions.tsv'),g1_sha256=G1_SHA,
+                training_config=digest(CONFIG/'training.yaml'),student_config=digest(CONFIG/'student.yaml'))
+    recipe = WORK/'recipe.json'
+    if recipe.exists() and read(recipe)['settings']!=spec:
+        raise ValueError('This work directory belongs to a different training recipe')
+    if not recipe.exists():
+        write(recipe,dict(settings=spec,group='pm01-'+uuid.uuid4().hex[:12]))
+    group = read(recipe)['group']
+    os.environ.update(PM01_GROUP=group,PM01_SAVE_EVERY=str(args.save_every),
+                      PYTHONPATH=str(REPO)+os.pathsep+os.environ.get('PYTHONPATH',''))
+    if not (WORK/'prepared.json').exists():
+        from pm01.sources import prepare
+        from pm01.motions import prepare as motions
+        prepare(args.checkpoint,args.gmr_source,bool(args.sdk))
+        motions(args.bones,args.lafan,args.profile,args.workers)
+        write(WORK/'prepared.json',{str(p.relative_to(WORK)):digest(p) for p in
+              (DATA/'train.pkl',DATA/'validation.pkl',DATA/'manifest.json',ASSETS/'g1_policy.pt')})
+    for path, sha in read(WORK/'prepared.json').items():
+        if digest(WORK/path)!=sha:
+            raise ValueError(f'Prepared artifact changed: {path}')
+    if args.through=='prepare':
+        return
+    for stage,total in counts.items():
+        import torch
+        out = WORK/stage
+        out.mkdir(exist_ok=True)
+        os.environ.update(PM01_STAGE=stage,PM01_STAGE_DIR=str(out),PM01_TOTAL=str(total))
+        marker = out/'complete.json'
+        ckpt = out/'last.pt'
+        saved = torch.load(ckpt,weights_only=True,map_location='cpu',mmap=True)['updates'] if ckpt.exists() else 0
+        if saved!=total or not marker.exists():
+            if saved>=total:
+                raise ValueError(f'Invalid completion record for {stage}')
+            cfg = OmegaConf.load(CONFIG/'training.yaml')
+            cfg.algo.config.num_learning_iterations = total-saved
+            cfg.num_envs = num_envs
+            cfg.seed = args.seed
+            cfg.use_wandb = not args.no_wandb
+            cfg.project_name = args.project
+            cfg.wandb.wandb_group = group
+            if stage=='finetune':
+                cfg.algo.config.actor.backbone = OmegaConf.load(CONFIG/'student.yaml')
+                cfg.algo.config.actor_learning_rate = 1e-5
+            OmegaConf.save(cfg,out/'train.yaml')
+            cmd = (['-m','pm01.distill'] if stage=='distill' else
+                   [str(REPO/'gear_sonic/train_agent_trl.py'),'--config-path',str(out),'--config-name','train'])
+            subprocess.run([sys.executable,*cmd],cwd=REPO,check=True)
+        if not ckpt.exists() or not marker.exists() or read(marker)['updates']!=total:
+            raise RuntimeError(f'{stage} exited without its expected checkpoint and completion record')
+        if args.through==stage:
+            return
+    from pm01.validation import finish
+    finish(WORK,group,args.project,args.no_wandb)
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--work',type=Path,required=True)
+    p.add_argument('--bones',type=Path,required=True,help='Root containing g1/csv')
+    p.add_argument('--lafan',type=Path,required=True,help='Original lafan1.zip')
+    p.add_argument('--checkpoint',type=Path,help='Optional local public G1 release')
+    p.add_argument('--description',type=Path)
+    p.add_argument('--sdk',type=Path)
+    p.add_argument('--gmr-source',type=str)
+    p.add_argument('--profile',choices=('smoke','full'),default='full')
+    p.add_argument('--through',choices=STAGES,default='evaluate')
+    p.add_argument('--envs',type=int)
+    p.add_argument('--workers',type=int,default=2)
+    p.add_argument('--seed',type=int,default=20261120)
+    p.add_argument('--save-every',type=int,default=100)
+    p.add_argument('--project',default='GEAR_SONIC_PM01_EDU')
+    p.add_argument('--no-wandb',action='store_true')
+    for stage in STAGES[1:4]:
+        p.add_argument('--'+stage+'-updates',type=int)
+    a = p.parse_args()
+    a.work = a.work.resolve()
+    a.work.mkdir(parents=True,exist_ok=True)
+    os.environ['PM01_WORK'] = str(a.work)
+    for name in ('sdk','description'):
+        if getattr(a,name):
+            os.environ['PM01_'+name.upper()] = str(getattr(a,name).resolve())
+    with (a.work/'.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        run(a)
+if __name__=='__main__':
+    main()

@@ -63,18 +63,13 @@ def rotation_matrices_to_dof(
     rotation_matrices: torch.Tensor, dof_axis: torch.Tensor
 ) -> torch.Tensor:
     """Extract DOF angles [..., N] from rotation matrices [..., N, 3, 3]."""
-    R = rotation_matrices
-    x_angle = torch.atan2(R[..., 2, 1], R[..., 2, 2])
-    y_angle = torch.atan2(R[..., 0, 2], R[..., 0, 0])
-    z_angle = torch.atan2(R[..., 1, 0], R[..., 1, 1])
-    xyz_angles = torch.stack([x_angle, y_angle, z_angle], dim=-1)
+    # Project the SO(3) rotation vector onto the joint's unit axis. Euler
+    # component selection is only valid for coordinate-aligned joints.
+    quat = matrix_to_quaternion(rotation_matrices)
+    rotvec = quaternion_to_angle_axis(quat.reshape(-1, 4)).reshape(*quat.shape[:-1], 3)
+    axis = torch.nn.functional.normalize(dof_axis.to(rotation_matrices), dim=-1)
+    return (rotvec * axis).sum(dim=-1)
 
-    axis = dof_axis.to(rotation_matrices.device)
-    for _ in range(xyz_angles.dim() - 2):
-        axis = axis.unsqueeze(0)
-    axis = axis.expand(*xyz_angles.shape[:-1], 3)
-
-    return (xyz_angles * axis).sum(dim=-1)
 
 
 def qpos_to_root_and_dof(qpos: torch.Tensor, num_dof: int, root_quat_wxyz: bool = True):
@@ -196,18 +191,18 @@ class Humanoid_Batch:
             and tree.getroot().find("worldbody").findall(".//joint")[0].attrib["type"] == "free"
         ):
             for j in tree.getroot().find("worldbody").findall(".//joint")[1:]:
-                self.dof_axis.append([int(i) for i in j.attrib["axis"].split(" ")])
+                self.dof_axis.append([float(i) for i in j.attrib["axis"].split()])
             self.has_freejoint = True
         elif "type" not in tree.getroot().find("worldbody").findall(".//joint")[0].attrib:
             for j in tree.getroot().find("worldbody").findall(".//joint"):
-                self.dof_axis.append([int(i) for i in j.attrib["axis"].split(" ")])
+                self.dof_axis.append([float(i) for i in j.attrib["axis"].split()])
             self.has_freejoint = True
         else:
             for j in tree.getroot().find("worldbody").findall(".//joint")[6:]:
-                self.dof_axis.append([int(i) for i in j.attrib["axis"].split(" ")])
+                self.dof_axis.append([float(i) for i in j.attrib["axis"].split()])
             self.has_freejoint = False
 
-        self.dof_axis = torch.tensor(self.dof_axis)
+        self.dof_axis = torch.nn.functional.normalize(torch.tensor(self.dof_axis), dim=-1)
 
         for extend_config in cfg.extend_config:
             self.body_names_augment += [extend_config.joint_name]
@@ -387,12 +382,33 @@ class Humanoid_Batch:
                 dim=2,
             )
 
+        # A bounded hinge angle is not interchangeable with its principal
+        # rotation-vector branch. For example PM01 waist -3.7 rad is valid,
+        # whereas the same orientation represented as +2.58 rad is not.
+        # Opt in for data whose joint rotation vectors encode actual hinges.
+        preserve_hinges = self.cfg.get("preserve_hinge_angle_branch", False)
+        hinge_angles = None
+        if preserve_hinges:
+            hinge_joint_indices = self.actuated_joints_idx
+            joint_pose = pose[..., hinge_joint_indices, :]
+            if joint_pose.shape[-2] != self.num_dof:
+                hinge_joint_indices = list(range(1, self.num_dof + 1))
+                joint_pose = pose[..., 1 : self.num_dof + 1, :]
+            hinge_angles = (joint_pose * self.dof_axis.to(pose)).sum(dim=-1)
         pose_quat = axis_angle_to_quaternion(pose.clone())
         if interpolate_data and fps != target_fps:
+            if hinge_angles is not None:
+                _, hinge_angles = self.interploate_pose(None, hinge_angles, fps, target_fps)
             pose_quat, trans = self.interploate_pose(pose_quat, trans, fps, target_fps)
             dt = 1 / target_fps
         else:
             dt = 1 / fps
+        if hinge_angles is not None:
+            # Compute reference FK from exactly the hinge coordinates exposed
+            # to control, avoiding two independent interpolation paths.
+            pose_quat[..., hinge_joint_indices, :] = axis_angle_to_quaternion(
+                hinge_angles[..., None] * self.dof_axis.to(pose)
+            )
         pose = quaternion_to_angle_axis(pose_quat)
         B, seq_len = pose.shape[:2]
         pose_mat = quaternion_to_matrix(pose_quat)
@@ -436,15 +452,13 @@ class Humanoid_Batch:
             return_dict.global_angular_velocity = rigidbody_angular_velocity
             return_dict.global_velocity = rigidbody_linear_velocity
 
-            if len(self.cfg.extend_config) > 0:
-                return_dict.dof_pos = pose.sum(dim=-1)[
-                    ..., 1 : self.num_bodies
-                ]  # you can sum it up since unitree's each joint has 1 dof. Last two are for hands. doesn't really matter.
-            else:
-                if not len(self.actuated_joints_idx) == len(self.body_names):
-                    return_dict.dof_pos = pose.sum(dim=-1)[..., self.actuated_joints_idx]
-                else:
-                    return_dict.dof_pos = pose.sum(dim=-1)[..., 1:]
+            joint_pose = pose[..., self.actuated_joints_idx, :]
+            if joint_pose.shape[-2] != self.num_dof:
+                joint_pose = pose[..., 1 : self.num_dof + 1, :]
+            return_dict.dof_pos = (
+                hinge_angles if hinge_angles is not None
+                else (joint_pose * self.dof_axis.to(pose)).sum(dim=-1)
+            )
 
             dof_vel = (return_dict.dof_pos[:, 1:] - return_dict.dof_pos[:, :-1]) / dt
             return_dict.dof_vels = torch.cat([dof_vel, dof_vel[:, -2:-1]], dim=1)

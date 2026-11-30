@@ -1,0 +1,64 @@
+"""Online DAgger with a fixed PM01 teacher on student-visited physical states."""
+import os
+import sys
+from pathlib import Path
+
+def train():
+    from types import SimpleNamespace
+    import torch
+    import numpy as np
+    import wandb
+    from omegaconf import OmegaConf
+    from gear_sonic.train_agent_trl import create_manager_env
+    from pm01.paths import WORK, write
+    from pm01.models import build, project
+    from pm01.learning import setup_env, save
+    from pm01.sonic_action_imitation import train_rollout
+    out = Path(os.environ['PM01_STAGE_DIR'])
+    cfg = OmegaConf.load(out/'train.yaml')
+    np.random.seed(cfg.seed)
+    torch.manual_seed(cfg.seed)
+    env = create_manager_env(cfg,'cuda:0',SimpleNamespace(headless=True))
+    setup_env(env,cfg.seed)
+    teacher = build(False)
+    teacher.load_state_dict(torch.load(WORK/'teacher/last.pt',weights_only=True,map_location='cpu')['policy'])
+    teacher = teacher.requires_grad_(False).to('cuda').eval()
+    student = build(True)
+    project(student,cfg.algo.config.actor.backbone)
+    student.to('cuda')
+    optimizer = torch.optim.AdamW([p for p in student.parameters() if p.requires_grad],lr=1e-4)
+    offset = 0
+    if (out/'last.pt').exists():
+        last = torch.load(out/'last.pt',weights_only=True,map_location='cpu')
+        student.load_state_dict(last['policy'])
+        optimizer.load_state_dict(last['optimizer'])
+        offset = last['updates']
+    def store(name,step):
+        save(out/name,dict(policy=student.state_dict(),optimizer=optimizer.state_dict(),updates=step))
+    if not offset:
+        store('initial.pt',0)
+    obs = env.reset()
+    teacher_envs = torch.ones(env.env.num_envs,device='cuda',dtype=torch.bool)
+    limit = int(os.environ['PM01_TOTAL'])
+    with wandb.init(project=cfg.project_name,group=os.environ['PM01_GROUP'],dir=str(out),
+                    name='pm01-distill',mode='online' if cfg.use_wandb else 'disabled') as run:
+        for step in range(offset+1,limit+1):
+            probability = .95*max(0.,1-(step-1)/max(1,int(.8*limit)))
+            obs,teacher_envs,metrics = train_rollout(env,teacher,student,optimizer,obs,teacher_envs,teacher_probability=probability)
+            run.log(dict(update=step,**metrics))
+            if step%int(os.environ['PM01_SAVE_EVERY'])==0 or step==limit:
+                store('last.pt',step)
+                write(out/'progress.json',dict(updates=step,**metrics))
+        write(out/'complete.json',dict(updates=limit,wandb_url=run.url))
+if __name__=='__main__':
+    import traceback
+    from isaaclab.app import AppLauncher
+    app = AppLauncher(headless=True)
+    try:
+        train()
+    except BaseException:
+        traceback.print_exc()
+        sys.stderr.flush()
+        os._exit(1)
+    sys.stdout.flush()
+    os._exit(0)

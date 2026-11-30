@@ -1009,6 +1009,14 @@ class ModularTrackingEnvCfg(ManagerBasedRLEnvCfg):
         }
 
         robot_type = config["robot"].get("type", "g1")
+        if robot_type == "pm01_edu":
+            from pm01 import robot as pm01
+
+            robot_mapping[robot_type] = {
+                "robot_cfg": pm01.PM01_CFG,
+                "action_scale": pm01.PM01_ACTION_SCALE,
+                "isaaclab_to_mujoco_mapping": pm01.PM01_ISAACLAB_TO_MUJOCO_MAPPING,
+            }
         self.scene.robot = robot_mapping[robot_type]["robot_cfg"].replace(
             prim_path="{ENV_REGEX_NS}/Robot"
         )
