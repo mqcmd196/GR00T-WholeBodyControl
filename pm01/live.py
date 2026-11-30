@@ -12,7 +12,7 @@ import numpy as np
 import torch
 
 
-def play(args):
+def play(args, output):
     from pm01.evaluate import SDKWalk, OfficialStand, settings, stand_pose
     from pm01.modalities import ModeController, load_actor, smpl_features, vr_features
     from pm01.paths import digest
@@ -172,6 +172,7 @@ def play(args):
                     ),
                     allow_nan=False,
                 ),
+                file=output,
                 flush=True,
             )
             if fallen:
@@ -208,7 +209,12 @@ def main():
     os.environ["PM01_WORK"] = str(a.work.resolve())
     if a.sdk:
         os.environ["PM01_SDK"] = str(a.sdk.resolve())
-    play(a)
+    # Native simulation/BLAS libraries can print on fd 1, including at shutdown.
+    # Reserve the caller's stdout for machine-readable frames throughout the process.
+    with os.fdopen(os.dup(sys.stdout.fileno()), "w") as output:
+        sys.stdout.flush()
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+        play(a, output)
 
 
 if __name__ == "__main__":

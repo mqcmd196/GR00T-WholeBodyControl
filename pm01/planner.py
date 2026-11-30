@@ -165,18 +165,20 @@ class BufferedReference:
         path = self.path
         if self.pending is not None:
             switch, command, prediction = self.pending
-            if tick >= switch and prediction.done():
-                path.install(tick, command, prediction.result())
-                path.replans[-1]["late_frames"] = tick - switch
+            if prediction.done() and (tick >= switch or command != desired):
+                result = prediction.result()
+                if command == desired:
+                    path.install(tick, command, result)
+                    path.replans[-1]["late_frames"] = tick - switch
                 self.pending = None
-        if self.pending is None and (
-            desired != path.previous or (desired[0] > 0 and path.cursor >= 20)
-        ):
-            # Start predicting before the current horizon ends. An idle pose can be held indefinitely.
-            lead = 15
+        change = desired != path.previous
+        if self.pending is None and (change or (desired[0] > 0 and path.cursor >= 1)):
+            # Build the next horizon as soon as its predecessor starts. Its four input
+            # poses must come from the intended hand-off, even when IK takes a second.
+            lead = 1 if path.previous[0] == 0 else max(1, 56 - path.cursor)
             context = path.context_at(path.cursor + lead - 1)
             future = self.worker.submit(
-                path.build, context, desired, root_xy.copy(), path.seed + len(path.replans)
+                path.build, context, desired, root_xy.copy(), path.seed + len(self.replans)
             )
             self.pending = (tick + lead, desired, future)
         return path.sample()
