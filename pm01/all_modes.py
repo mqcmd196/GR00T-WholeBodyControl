@@ -41,6 +41,8 @@ def run(args):
             args.smpl_dir,
             *tracking,
         ]
+        if args.backend == "isaac":
+            opts += ["--device", "cuda"]
         if args.profile == "full":
             if mode == "headset":
                 opts += ["--clips", "768", "--frames", "96", "--steps", "2200", "--lr", ".0005"]

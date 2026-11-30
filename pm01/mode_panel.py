@@ -97,7 +97,7 @@ def run(a):
         dir=str(a.output.parent),
         mode="disabled" if a.no_wandb else "online",
     ) as run:
-        for row in rows:
+        for evaluated_clips, row in enumerate(rows, 1):
             key = row["key"]
             q = load_csv(a.bones / row["source"], names)[0]
             n = len(refs[key]["dof_pos"])
@@ -159,6 +159,13 @@ def run(a):
                             )
                         )
             write(a.output.with_suffix(".partial.json"), dict(cases=cases))
+            run.log(
+                dict(
+                    evaluated_clips=evaluated_clips,
+                    total_clips=len(rows),
+                    physical_rollouts=len(cases),
+                )
+            )
         summary = {}
         for name in controllers:
             by = [r for r in cases if r["mode"] == name]
