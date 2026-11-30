@@ -23,8 +23,13 @@ def run(args):
                 motion_index=digest(CONFIG/'motions.tsv'),g1_sha256=G1_SHA,
                 training_config=digest(CONFIG/'training.yaml'),student_config=digest(CONFIG/'student.yaml'))
     recipe = WORK/'recipe.json'
-    if recipe.exists() and read(recipe)['settings']!=spec:
-        raise ValueError('This work directory belongs to a different training recipe')
+    if recipe.exists():
+        existing=read(recipe)
+        existing['settings'].setdefault('backend','isaac')
+        if existing['settings']!=spec:
+            raise ValueError('This work directory belongs to a different training recipe')
+        if read(recipe)!=existing:
+            write(recipe,existing)
     if not recipe.exists():
         write(recipe,dict(settings=spec,group='pm01-'+uuid.uuid4().hex[:12]))
     group = read(recipe)['group']
