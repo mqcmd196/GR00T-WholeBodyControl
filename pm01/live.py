@@ -3,7 +3,6 @@
 import argparse
 from collections import deque
 from contextlib import nullcontext, ExitStack
-import tempfile
 import time
 import json
 import os
@@ -56,20 +55,28 @@ def play(args):
         window = resources.enter_context(display)
         locomotion = None
         if args.mode == "headset" and args.legs == "planner":
-            from pm01.planner import PlannedReference
-            from pm01.headset import TO_ROBOT
+            from pm01.planner import PlannedReference, BufferedReference
+            from pm01.headset import TO_ROBOT, RestingHands
 
-            temp = resources.enter_context(tempfile.TemporaryDirectory())
-            locomotion = PlannedReference(Planner(args.planner), cfg, Path(temp), 71)
+            locomotion = PlannedReference(Planner(args.planner), cfg, 71)
+            if args.realtime:
+                locomotion = BufferedReference(locomotion, d.qpos[:2])
+                resources.callback(locomotion.close)
             upper = [
                 i
                 for i, name in enumerate(sdk.names)
                 if "SHOULDER" in name or "ELBOW" in name or "HEAD" in name
             ]
+            resting = RestingHands(args.tracker_scale)
             head_history = deque(maxlen=11)
             command = (0.0, 0.0)
 
+        start_time = None
         for line in sys.stdin:
+            if args.realtime:
+                if start_time is None:
+                    start_time = time.perf_counter()
+                time.sleep(max(0.0, start_time + (seq + 1) * 0.02 - time.perf_counter()))
             started = time.perf_counter()
             if window and not window.is_running():
                 break
@@ -114,11 +121,13 @@ def play(args):
                 if len(head_history) == 11 and seq % 10 == 0:
                     v = (head_history[-1] - head_history[0])[:2] * 5
                     speed = float(np.linalg.norm(v))
-                    command = (
-                        (round(min(speed, 3.0), 1), round(float(np.arctan2(v[1], v[0])), 1))
-                        if speed >= 0.15
-                        else (0.0, 0.0)
-                    )
+                    heading = float(np.arctan2(v[1], v[0]))
+                    heading_change = abs(np.angle(np.exp(1j * (heading - command[1]))))
+                    if speed < 0.15:
+                        command = (0.0, 0.0)
+                    elif abs(speed - command[0]) > 0.10 or heading_change > 0.12:
+                        command = (min(speed, 3.0), heading)
+                rest = resting.packet(packet["openxr_position"], packet["openxr_xyzw"])
                 ref, index = locomotion.next(seq, command, d.qpos[:2])
             obs = sdk.observations(d, ref, index, previous, history)
             with torch.inference_mode():
@@ -131,7 +140,17 @@ def play(args):
                 if locomotion:
                     # The reference controller handles balance and travel. The tracker supplies arms and neck.
                     planned = actor.actor(obs).numpy().reshape(24).clip(-20, 20)
-                    planned[upper] = previous[upper]
+                    if command[0] > 0:
+                        reference = (
+                            actor(torch.from_numpy(rest)[None], obs["actor_obs"])
+                            .numpy()
+                            .reshape(24)
+                        )
+                        planned[upper] = np.clip(
+                            planned[upper] + previous[upper] - reference[upper], -20, 20
+                        )
+                    else:
+                        planned[upper] = previous[upper]
                     previous = planned
             advance(sdk, d, previous, fifo)
             if window:
@@ -143,6 +162,9 @@ def play(args):
                     dict(
                         frame=seq,
                         sim_time_s=d.time,
+                        wall_time_s=(time.perf_counter() - start_time)
+                        if start_time is not None
+                        else None,
                         processing_ms=1000 * (time.perf_counter() - started),
                         root_xyz=d.qpos[:3].tolist(),
                         q=d.qpos[sdk.q].tolist(),
@@ -160,6 +182,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--sdk", type=Path)
+    p.add_argument(
+        "--realtime",
+        action="store_true",
+        help="Pace the 50 Hz simulator and compute locomotion horizons in a worker",
+    )
     p.add_argument("--policy", type=Path, required=True)
     p.add_argument("--mode", choices=["smpl", "vr", "headset"], required=True)
     p.add_argument(

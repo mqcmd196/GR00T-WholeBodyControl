@@ -61,3 +61,23 @@ class HeadsetStream:
             self.history.extend([features[0]] * 27)
         self.history.append(features[0])
         return np.asarray(self.history)[27 + HISTORY].ravel()
+
+
+class RestingHands:
+    """Build a moving neutral hand reference so tracked gestures can be added to planned arm swing."""
+
+    def __init__(self, scale=1.0):
+        self.stream = HeadsetStream(scale)
+        self.initial = None
+
+    def packet(self, positions, xyzw):
+        pos = np.asarray(positions)
+        rot = Rotation.from_quat(xyzw)
+        if self.initial is None:
+            self.initial = rot[2]
+            self.offset = pos - pos[2]
+            self.rotation = rot
+        delta = rot[2] * self.initial.inv()
+        return self.stream.packet(
+            pos[2] + delta.apply(self.offset), (delta * self.rotation).as_quat()
+        )

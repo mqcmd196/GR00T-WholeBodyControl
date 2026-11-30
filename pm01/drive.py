@@ -6,7 +6,6 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
-import tempfile
 import time
 import numpy as np
 import torch
@@ -17,7 +16,7 @@ def play(a):
     from pm01.evaluate import SDKWalk, OfficialStand, settings, stand_pose
     from pm01.modalities import load_actor
     from pm01.paths import write
-    from pm01.planner import Planner, PlannedReference
+    from pm01.planner import Planner, PlannedReference, BufferedReference
     from pm01.plant import standing_reference, advance
 
     torch.set_num_threads(1)
@@ -52,8 +51,12 @@ def play(a):
     fifo = deque(data.qpos[sdk.q].copy() for _ in range(a.delay_ms // 20))
     prev = np.zeros(24)
     rows = []
-    with ExitStack() as stack, tempfile.TemporaryDirectory() as tmp:
-        path = PlannedReference(planner, cfg, Path(tmp), a.seed)
+    with ExitStack() as stack:
+        path = PlannedReference(planner, cfg, a.seed)
+        paced = a.input != "script" or a.viewer or a.realtime
+        if paced:
+            path = BufferedReference(path, data.qpos[:2])
+            stack.callback(path.close)
         viewer = None
         pad = None
         if a.input != "script" or a.viewer:
@@ -99,6 +102,7 @@ def play(a):
             )
             if viewer:
                 viewer.sync()
+            if paced:
                 time.sleep(max(0.0, 0.02 - (time.monotonic() - start)))
             if data.qpos[2] < 0.45 or data.xmat[sdk.base, 8] < 0.5:
                 break
@@ -122,6 +126,11 @@ def main():
     p.add_argument("--input", choices=("keyboard", "gamepad", "script"), default="keyboard")
     p.add_argument("--commands", type=Path)
     p.add_argument("--viewer", action="store_true")
+    p.add_argument(
+        "--realtime",
+        action="store_true",
+        help="Run scripted commands on the live, buffered wall-clock path",
+    )
     p.add_argument("--seed", type=int, default=71)
     p.add_argument("--seconds", type=float, default=60)
     p.add_argument("--delay-ms", type=int, choices=[0, 20, 40], default=0)

@@ -1,5 +1,8 @@
 """Run NVIDIA's released G1 kinematic planner and retarget its output to PM01."""
 
+from contextlib import redirect_stdout
+import sys
+
 import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 from pm01.paths import digest
@@ -86,14 +89,17 @@ def generate(planner, context, commands, seed):
 class PlannedReference:
     """Keep the 30 Hz G1 context and the current 50 Hz PM01 horizon in the same world frame."""
 
-    def __init__(self, planner, cfg, folder, seed):
+    def __init__(self, planner, cfg, seed):
         from pm01.bones_retarget import Retargeter
 
         self.planner = planner
-        self.cfg = cfg
-        self.folder = folder
         self.seed = seed
-        self.retarget = Retargeter()
+        with redirect_stdout(sys.stderr):
+            self.retarget = Retargeter()
+        joint_names = [self.retarget.m.joint(i).name for i in range(1, self.retarget.m.njnt)]
+        self.joint_indices = [
+            joint_names.index(n) for n in cfg.algo.config.actor.backbone.joint_names
+        ]
         self.context = np.tile(self.retarget.g.qpos0, (4, 1))
         self.segment = None
         self.reference = None
@@ -101,30 +107,76 @@ class PlannedReference:
         self.previous = None
         self.replans = []
 
-    def next(self, tick, desired, root_xy):
-        from pm01.evaluate import build_references
+    def build(self, context, desired, root_xy, seed):
+        from pm01.plant import control_reference
 
         speed, heading = desired
-        if self.previous != tuple(desired) or (speed > 0 and self.cursor >= 40):
-            if self.segment is not None:
-                latest = min(max(0, self.cursor - 1), len(self.segment) - 1)
-                self.context = self.segment[
-                    np.maximum(0, latest + np.array([-5, -3, -2, 0]))
-                ].copy()
-            self.segment = generate(
-                self.planner,
-                self.context,
-                [(1.4, speed, heading, heading)],
-                self.seed + len(self.replans),
-            )
-            motion, report = self.retarget.convert(self.segment)
-            motion["root_trans_offset"][:, :2] += root_xy - motion["root_trans_offset"][0, :2]
-            self.reference = build_references(self.cfg, self.folder, {"plan": motion})["plan"]
-            self.cursor = 0
-            self.previous = tuple(desired)
-            self.replans.append(
-                dict(frame=tick, speed=speed, heading=heading, geometry_accepted=report["accepted"])
-            )
+        segment = generate(self.planner, context, [(1.4, speed, heading, heading)], seed)
+        motion, report = self.retarget.convert(segment)
+        motion["root_trans_offset"][:, :2] += root_xy - motion["root_trans_offset"][0, :2]
+        return segment, control_reference(motion, self.joint_indices), report["accepted"]
+
+    def context_at(self, index):
+        if self.segment is None:
+            return self.context.copy()
+        final = np.clip(index, 0, len(self.segment) - 1)
+        return self.segment[np.maximum(0, final + np.array([-5, -3, -2, 0]))].copy()
+
+    def install(self, tick, desired, prediction):
+        self.segment, self.reference, accepted = prediction
+        self.cursor = 0
+        self.previous = tuple(desired)
+        self.replans.append(
+            dict(frame=tick, speed=desired[0], heading=desired[1], geometry_accepted=accepted)
+        )
+
+    def sample(self):
         index = min(self.cursor, len(self.reference["dof_pos"]) - 1)
         self.cursor += 1
         return self.reference, index
+
+    def next(self, tick, desired, root_xy):
+        if self.previous != tuple(desired) or (desired[0] > 0 and self.cursor >= 40):
+            prediction = self.build(
+                self.context_at(self.cursor - 1), desired, root_xy, self.seed + len(self.replans)
+            )
+            self.install(tick, desired, prediction)
+        return self.sample()
+
+
+class BufferedReference:
+    """Run one planner/IK prediction at a time outside the wall-clock policy loop."""
+
+    def __init__(self, path, root_xy):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.path = path
+        self.path.next(0, (0.0, 0.0), root_xy)
+        self.path.cursor = 0
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pm01-planner")
+        self.pending = None
+        self.replans = path.replans
+
+    def close(self):
+        self.worker.shutdown(wait=True, cancel_futures=True)
+
+    def next(self, tick, desired, root_xy):
+        desired = tuple(desired)
+        path = self.path
+        if self.pending is not None:
+            switch, command, prediction = self.pending
+            if tick >= switch and prediction.done():
+                path.install(tick, command, prediction.result())
+                path.replans[-1]["late_frames"] = tick - switch
+                self.pending = None
+        if self.pending is None and (
+            desired != path.previous or (desired[0] > 0 and path.cursor >= 20)
+        ):
+            # Start predicting before the current horizon ends. An idle pose can be held indefinitely.
+            lead = 15
+            context = path.context_at(path.cursor + lead - 1)
+            future = self.worker.submit(
+                path.build, context, desired, root_xy.copy(), path.seed + len(path.replans)
+            )
+            self.pending = (tick + lead, desired, future)
+        return path.sample()

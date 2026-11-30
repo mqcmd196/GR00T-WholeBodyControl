@@ -52,10 +52,10 @@ For local three-point teleoperation, smoke-test with a virtual tracker. On a com
 ```bash
 python -m pm01.vr_input --input virtual --seconds 10 | \
   python -m pm01.live --work "$WORK" --policy "$POLICY" --mode headset \
-    --adapter "$WORK/modes/headset.pt" > simulation.jsonl
+    --adapter "$WORK/modes/headset.pt" --realtime > simulation.jsonl
 ```
 
-For the public VR encoder with planner legs, use `--mode vr --legs planner --adapter "$WORK/modes/vr.pt"`. With `--mode headset --legs planner`, horizontal headset travel commands the locomotion planner. The learned three-point controller drives the arms and neck while the robot-reference controller drives the lower body and waist. The learned headset encoder accepts a `--tracker-scale` multiplier for tracking-space dimensions.
+For the public VR encoder with planner legs, use `--mode vr --legs planner --adapter "$WORK/modes/vr.pt"`. With `--mode headset --legs planner`, horizontal headset travel commands the locomotion planner. During travel the three-point encoder adds the measured gesture to the planned arm swing. The robot-reference controller drives the lower body and waist. Add `--realtime` to pace the simulation and compute future horizons on a background worker. The keyboard and gamepad paths use the buffered planner in the viewer. The learned headset encoder accepts a `--tracker-scale` multiplier for tracking-space dimensions.
 
 A custom tracker can send one JSON object per 20 ms simulation step with sequential `frame`, `openxr_position` (3×3 metres), and `openxr_xyzw` (3×4 unit quaternions). The order is left hand, right hand, head in standing space with Y up and forward along −Z. Live SMPL accepts `pose_aa` (72 values per frame, or 10×72 for lookahead) via `--mode smpl`. Use `--viewer` on a graphical workstation for live MuJoCo display. Each output frame reports the simulated joints, root position, processing time and fall status. Wall-clock throughput depends on the host. The virtual input and scripted planner paths can be exercised without peripherals.
 
@@ -70,3 +70,20 @@ python -m pm01.running --work "$WORK" --policy "$POLICY" --retain --updates 256 
 ```
 
 `bank.json` reports reference speed. `outcome.json` reports measured robot speed along the commanded heading and the first physical tracking failure. The candidate must complete 10 seconds with median forward speed of at least 2.0 m/s and tenth-percentile speed of at least 1.7 m/s during seconds 3–9 on two unseen trajectories under all six conditions. Use `python -m pm01.speed_teacher --work "$WORK" --bank "$WORK/run-speed" --policy "$POLICY" --out "$WORK/speed-teacher"` to evaluate a separate simulation teacher. It uses leg Jacobians to correct ankle placement, fits the correction to training trajectories, and tests it on held-out runs. A successful specialist also needs a walking regression check before its actions can be distilled back into the general controller.
+
+## Simulation results on the trained research controller
+
+Two disjoint groups of eight validation clips were scored for 10 seconds each in the serial SDK with two drive settings and three command delays. The PM01 control decoder stayed fixed. The SMPL and paired VR encoders trained on 1,536 training clips each. The causal headset encoder trained on 768. The clips in these tables are validation data.
+
+| Input to the controller | First 8 clips completed | Next 8 clips completed |
+| --- | ---: | ---: |
+| PM01 robot reference | 30/48 | 32/48 |
+| Released SMPL encoder | 6/48 | 12/42 |
+| PM01-aligned SMPL encoder | 33/48 | 30/42 |
+| Released teleop encoder, virtual trackers and known leg motion | 2/48 | 12/48 |
+| PM01-aligned teleop encoder, same inputs | 20/48 | 30/48 |
+| Learned headset input, only three tracked poses and past history | 8/48 | 11/48 |
+
+One of the second group's clips has no published SMPL pair. Both groups use virtual trackers generated from the held-out movements. Scores for the learned headset input use only head and hand measurements at runtime. [Paired validation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/ga9xuigs) · [Three-point validation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/t8mfzkna) · [Next eight clips](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/vxvoaugl)
+
+The running experiment retained 25/32 generated training trajectories. On three held-out trajectories, the leg-Jacobian teacher increased mean tracking time from 5.70 to 6.44 seconds across the 18 delay/damping cases. It finished one trajectory in one condition, with measured median forward speed of 1.46 m/s. All 18 conditions missed the sustained 2.0 m/s criterion. The general controller remains the walking baseline. [Running PPO](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/6cs9t5ck) · [Foot-placement teacher](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/9a3pve22)
