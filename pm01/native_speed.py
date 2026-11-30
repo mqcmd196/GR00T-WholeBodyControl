@@ -90,6 +90,7 @@ class VelocityTeacher:
         condition,
         *,
         stride=None,
+        feedback=None,
         trajectory=None,
         compensate=False,
         steer=False,
@@ -114,6 +115,8 @@ class VelocityTeacher:
         queue = deque([state.qpos[self.q].copy() for _ in range(delay // 10)])
         hist = [deque(maxlen=15) for _ in range(5)]
         prev = np.zeros(23)
+        filtered_speed = 0.0
+        integral = 0.0
         forward = []
         flight = []
         poses = [state.qpos.copy()] if trajectory is not None else None
@@ -173,13 +176,35 @@ class VelocityTeacher:
             target = self.neutral.copy()
             target[:23] += prev * self.scale
             target[:12] += 0.35 * np.tanh(self.residual @ features.clip(-2, 2))
-            if push or stride is not None:
+            if feedback is not None:
+                filtered_speed += 0.05 * (observed.qvel[0] - filtered_speed)
+                integral = np.clip(0.99 * integral + 0.01 * (2.3 - filtered_speed), -1, 1)
+            if push or stride is not None or feedback is not None:
                 contacts = self.support(observed)
                 error = np.clip(goal - local[0], 0, 1)
                 for side, body in enumerate(self.foot_bodies):
                     leg = side * 6
                     if body in contacts:
                         target[leg + 4] += push * error
+                    if feedback is not None and tick >= 170:
+                        # One mirrored controller acts on each leg in its local phase.
+                        phase = 1.0 if body in contacts else -1.0
+                        err = np.clip(2.3 - filtered_speed, -1, 1)
+                        features = np.array(
+                            [
+                                1.0,
+                                phase,
+                                err,
+                                phase * err,
+                                integral,
+                                gravity[0],
+                                np.clip(vel[leg] * 0.15, -1, 1),
+                                np.clip(vel[leg + 3] * 0.15, -1, 1),
+                            ]
+                        )
+                        correction = 0.18 * np.tanh(feedback @ features)
+                        strength = min(1.0, (tick - 170) / 60)
+                        target[[leg, leg + 3, leg + 4]] += strength * correction
                     if stride is not None:
                         # At full command, independently adjust the sagittal hip excursion
                         # and knee target of the supporting and advancing leg.
