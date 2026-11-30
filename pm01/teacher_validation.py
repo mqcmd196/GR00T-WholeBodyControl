@@ -6,14 +6,14 @@ from pathlib import Path
 from statistics import mean
 
 
-def score_teacher(policy, clips):
+def score_policy(policy, clips, student=False):
     import torch
 
     from pm01.evaluate import evaluate
     from pm01.models import build
 
     torch.set_num_threads(1)
-    actor = build(False).eval()
+    actor = build(student).eval()
     actor.load_state_dict(torch.load(policy, map_location="cpu", weights_only=True, mmap=True)["policy"])
     return evaluate(actor, clips)
 
@@ -22,7 +22,7 @@ def case_key(row):
     return row["clip"], row["start"], row["damping"], row["delay_ms"]
 
 
-def compare(work, out, workers, project, offline, policy):
+def compare(work, out, workers, project, offline, policy, *, student=False):
     import joblib
     import wandb
 
@@ -49,16 +49,19 @@ def compare(work, out, workers, project, offline, policy):
     width = min(workers, len(keys))
     # Every case starts in a fresh simulator state, so clips can be distributed by name.
     chunks = [{key: motions[key] for key in keys[i::width]} for i in range(width)]
+    candidate = "student_candidate" if student else "teacher"
     with wandb.init(
         project=project,
         group=read(work / "recipe.json")["group"],
-        name="Direct teacher and SONIC in the same SDK",
+        name="SONIC distillation comparison" if student else "Direct teacher and SONIC in the same SDK",
         dir=str(out.parent),
         mode="disabled" if offline else "online",
     ) as run:
-        parts = joblib.Parallel(n_jobs=width)(joblib.delayed(score_teacher)(policy, chunk) for chunk in chunks)
+        parts = joblib.Parallel(n_jobs=width)(
+            joblib.delayed(score_policy)(policy, chunk, student) for chunk in chunks
+        )
         rows = sorted((r for part in parts for r in part), key=case_key)
-        cases = {"teacher": rows, **{stage: students[stage]["cases"] for stage in ("distill", "finetune")}}
+        cases = {candidate: rows, **{stage: students[stage]["cases"] for stage in ("distill", "finetune")}}
         panel = {case_key(r) for r in rows}
         scores = {}
         for stage, evaluated in cases.items():
@@ -86,7 +89,7 @@ def compare(work, out, workers, project, offline, policy):
         write(
             out,
             dict(
-                teacher_sha256=digest(policy),
+                **{f"{candidate}_sha256": digest(policy)},
                 library_sha256=digest(library),
                 student_evaluation_sha256=digest(selected),
                 cases=rows,
@@ -104,7 +107,9 @@ def main():
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--checkpoint", type=Path, help="Direct teacher to compare with the original students")
+    checkpoint = parser.add_mutually_exclusive_group()
+    checkpoint.add_argument("--checkpoint", type=Path, help="Direct teacher to compare with the original students")
+    checkpoint.add_argument("--student-checkpoint", type=Path, help="SONIC policy to compare with the original students")
     parser.add_argument("--project", default="GEAR_SONIC_PM01_EDU")
     parser.add_argument("--no-wandb", action="store_true")
     args = parser.parse_args()
@@ -114,8 +119,8 @@ def main():
     os.environ["PM01_WORK"] = str(work)
     out = args.out.resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
-    policy = args.checkpoint.resolve() if args.checkpoint else work / "teacher/last.pt"
-    compare(work, out, args.workers, args.project, args.no_wandb, policy)
+    policy = (args.student_checkpoint or args.checkpoint or work / "teacher/last.pt").resolve()
+    compare(work, out, args.workers, args.project, args.no_wandb, policy, student=args.student_checkpoint is not None)
 
 
 if __name__ == "__main__":

@@ -53,6 +53,14 @@ python -m pm01.teacher_validation --work "$WORK" --checkpoint "$EXT/update-8000.
 python -m pm01.teacher_validation --work "$WORK" --checkpoint "$EXT/last.pt" --out "$EXT/sdk-12000.json" --workers 4
 ```
 
+At 4,000, 8,000 and 12,000 cumulative teacher updates the same 612 SDK validation trials yielded 252, 301 and 335 completions. Mean tracking time rose from 6.27 to 6.75 to 7.26 seconds. LAFAN walking completions rose from 3 to 21 to 24 out of 96, and BONES completions on new subjects rose from 236 to 267 to 291 out of 432. Official standing starts accounted for 37, 43 and 48 completions out of 96 and overlap those motion groups. [8,000-update evaluation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/k7s6ktx9) · [12,000-update evaluation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/j9pfre1t)
+
+To compare a newly distilled SONIC checkpoint with the two original students on those same trials, run the following command. It evaluates the new policy acting alone, including trials from the official standing pose.
+
+```bash
+python -m pm01.teacher_validation --work "$WORK" --student-checkpoint "$STUDENT" --out "$EXT/student-sdk.json" --workers 4
+```
+
 ## Control the simulated PM01
 
 Set `WORK` to your own completed run. Select the eager checkpoint for the simulator tools. If you used an external SDK cache, set `PM01_SDK` to the same directory.
