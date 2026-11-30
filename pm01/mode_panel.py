@@ -33,7 +33,11 @@ def run(a):
         ]
     if not candidates:
         raise ValueError("No BONES validation clips")
-    chosen = np.random.default_rng(a.seed).permutation(len(candidates))[: a.count]
+    if a.offset >= len(candidates):
+        raise ValueError("Validation offset is beyond the available clips")
+    chosen = np.random.default_rng(a.seed).permutation(len(candidates))[
+        a.offset : a.offset + a.count
+    ]
     rows = [candidates[i] for i in chosen]
     policy_sha = digest(a.policy)
     controllers = {"robot": load_actor(a.policy)}
@@ -153,6 +157,7 @@ def run(a):
                 cases=cases,
                 summary=summary,
                 validation_seed=a.seed,
+                validation_offset=a.offset,
                 unavailable_smpl_keys=missing_smpl,
                 independent_test_used=False,
                 policy_sha256=policy_sha,
@@ -196,6 +201,12 @@ def main():
         help="Score only the three-point stream with planned legs",
     )
     p.add_argument("--planner", type=Path)
+    p.add_argument(
+        "--offset",
+        type=int,
+        default=0,
+        help="Skip this many entries of the fixed evaluation permutation",
+    )
     p.add_argument("--count", type=int, default=64)
     p.add_argument("--seed", type=int, default=41)
     p.add_argument("--no-wandb", action="store_true")
@@ -203,6 +214,8 @@ def main():
     a = p.parse_args()
     if a.tracker_only and not a.tracker_adapter:
         p.error("--tracker-only requires --tracker-adapter")
+    if a.offset < 0:
+        p.error("offset must be nonnegative")
     if a.count < 1:
         p.error("count must be positive")
     os.environ["PM01_WORK"] = str(a.work.resolve())

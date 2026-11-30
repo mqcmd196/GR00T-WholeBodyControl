@@ -81,3 +81,50 @@ def generate(planner, context, commands, seed):
         scalar_first=True
     )
     return out
+
+
+class PlannedReference:
+    """Keep the 30 Hz G1 context and the current 50 Hz PM01 horizon in the same world frame."""
+
+    def __init__(self, planner, cfg, folder, seed):
+        from pm01.bones_retarget import Retargeter
+
+        self.planner = planner
+        self.cfg = cfg
+        self.folder = folder
+        self.seed = seed
+        self.retarget = Retargeter()
+        self.context = np.tile(self.retarget.g.qpos0, (4, 1))
+        self.segment = None
+        self.reference = None
+        self.cursor = 0
+        self.previous = None
+        self.replans = []
+
+    def next(self, tick, desired, root_xy):
+        from pm01.evaluate import build_references
+
+        speed, heading = desired
+        if self.previous != tuple(desired) or (speed > 0 and self.cursor >= 40):
+            if self.segment is not None:
+                latest = min(max(0, self.cursor - 1), len(self.segment) - 1)
+                self.context = self.segment[
+                    np.maximum(0, latest + np.array([-5, -3, -2, 0]))
+                ].copy()
+            self.segment = generate(
+                self.planner,
+                self.context,
+                [(1.4, speed, heading, heading)],
+                self.seed + len(self.replans),
+            )
+            motion, report = self.retarget.convert(self.segment)
+            motion["root_trans_offset"][:, :2] += root_xy - motion["root_trans_offset"][0, :2]
+            self.reference = build_references(self.cfg, self.folder, {"plan": motion})["plan"]
+            self.cursor = 0
+            self.previous = tuple(desired)
+            self.replans.append(
+                dict(frame=tick, speed=speed, heading=heading, geometry_accepted=report["accepted"])
+            )
+        index = min(self.cursor, len(self.reference["dof_pos"]) - 1)
+        self.cursor += 1
+        return self.reference, index

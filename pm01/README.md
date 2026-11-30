@@ -55,9 +55,9 @@ python -m pm01.vr_input --input virtual --seconds 10 | \
     --adapter "$WORK/modes/headset.pt" > simulation.jsonl
 ```
 
-For the public VR encoder with planner legs, use `--mode vr --legs planner --adapter "$WORK/modes/vr.pt"`. The learned headset encoder accepts a `--tracker-scale` multiplier for tracking-space dimensions.
+For the public VR encoder with planner legs, use `--mode vr --legs planner --adapter "$WORK/modes/vr.pt"`. With `--mode headset --legs planner`, horizontal headset travel commands the locomotion planner. The learned three-point controller drives the arms and neck while the robot-reference controller drives the lower body and waist. The learned headset encoder accepts a `--tracker-scale` multiplier for tracking-space dimensions.
 
-A custom tracker can send one JSON object per 20 ms simulation step with sequential `frame`, `openxr_position` (3×3 metres), and `openxr_xyzw` (3×4 unit quaternions). The order is left hand, right hand, head in standing space with Y up and forward along −Z. Live SMPL accepts `pose_aa` (72 values per frame, or 10×72 for lookahead) via `--mode smpl`. Use `--viewer` on a graphical workstation for live MuJoCo display. Each output frame reports the simulated joints, root position and fall status. Wall-clock throughput depends on the host. The virtual input and scripted planner paths can be exercised without peripherals.
+A custom tracker can send one JSON object per 20 ms simulation step with sequential `frame`, `openxr_position` (3×3 metres), and `openxr_xyzw` (3×4 unit quaternions). The order is left hand, right hand, head in standing space with Y up and forward along −Z. Live SMPL accepts `pose_aa` (72 values per frame, or 10×72 for lookahead) via `--mode smpl`. Use `--viewer` on a graphical workstation for live MuJoCo display. Each output frame reports the simulated joints, root position, processing time and fall status. Wall-clock throughput depends on the host. The virtual input and scripted planner paths can be exercised without peripherals.
 
 ## Sustained running
 

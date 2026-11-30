@@ -14,11 +14,10 @@ import torch
 
 def play(a):
     import mujoco
-    from pm01.bones_retarget import Retargeter
-    from pm01.evaluate import SDKWalk, OfficialStand, build_references, settings, stand_pose
+    from pm01.evaluate import SDKWalk, OfficialStand, settings, stand_pose
     from pm01.modalities import load_actor
     from pm01.paths import write
-    from pm01.planner import Planner, generate
+    from pm01.planner import Planner, PlannedReference
     from pm01.plant import standing_reference, advance
 
     torch.set_num_threads(1)
@@ -28,13 +27,6 @@ def play(a):
     data = plant.init(standing_reference(sdk))
     actor = load_actor(a.policy)
     planner = Planner(a.planner)
-    retarget = Retargeter()
-    context = np.tile(retarget.g.qpos0, (4, 1))
-    # Begin in the official static stance, with a matching upright reference.
-    ref = standing_reference(sdk)
-    ref["dof_pos"][0] = data.qpos[sdk.q]
-    ref["root_pos_w"][0] = data.qpos[:3]
-    ref["root_quat_w"][0] = data.qpos[3:7]
     desired = [0.0, 0.0]
     stop = False
 
@@ -56,15 +48,12 @@ def play(a):
             raise ValueError("Expected ordered [time_s, speed_m_s, heading_rad] commands")
         if [e[0] for e in script] != sorted(e[0] for e in script):
             raise ValueError("Commands out of order")
-    segment = None
     hist = [deque(maxlen=10) for _ in range(5)]
     fifo = deque(data.qpos[sdk.q].copy() for _ in range(a.delay_ms // 20))
     prev = np.zeros(24)
     rows = []
-    replans = []
-    previous = None
-    cursor = 0
     with ExitStack() as stack, tempfile.TemporaryDirectory() as tmp:
+        path = PlannedReference(planner, cfg, Path(tmp), a.seed)
         viewer = None
         pad = None
         if a.input != "script" or a.viewer:
@@ -95,37 +84,11 @@ def play(a):
             while script and script[0][0] <= tick * 0.02:
                 _, *command = script.pop(0)
                 desired[:] = command
-            moved = previous != tuple(desired)
-            if moved or (previous[0] > 0 and cursor >= 40):
-                speed, heading = desired
-                if segment is not None:
-                    latest = min(max(0, cursor - 1), len(segment) - 1)
-                    context = segment[np.maximum(0, latest + np.array([-5, -3, -2, 0]))].copy()
-                segment = generate(
-                    planner, context, [(1.4, speed, heading, heading)], a.seed + len(replans)
-                )
-                motion, report = retarget.convert(segment)
-                # Store the next horizon in the same world frame as the current plant.
-                motion["root_trans_offset"][:, :2] += (
-                    data.qpos[:2] - motion["root_trans_offset"][0, :2]
-                )
-                origin = build_references(cfg, Path(tmp), {"plan": motion})["plan"]
-                ref = origin
-                cursor = 0
-                previous = tuple(desired)
-                replans.append(
-                    dict(
-                        frame=tick,
-                        speed=speed,
-                        heading=heading,
-                        geometry_accepted=report["accepted"],
-                    )
-                )
-            obs = sdk.observations(data, ref, min(cursor, len(ref["dof_pos"]) - 1), prev, hist)
+            ref, index = path.next(tick, desired, data.qpos[:2])
+            obs = sdk.observations(data, ref, index, prev, hist)
             with torch.inference_mode():
                 prev = actor(obs).numpy().reshape(24).clip(-20, 20)
             advance(sdk, data, prev, fifo)
-            cursor += 1
             rows.append(
                 dict(
                     tick=tick,
@@ -143,7 +106,7 @@ def play(a):
         a.output,
         dict(
             rows=rows,
-            replans=replans,
+            replans=path.replans,
             seconds=len(rows) * 0.02,
             fallen=bool(data.qpos[2] < 0.45 or data.xmat[sdk.base, 8] < 0.5),
         ),

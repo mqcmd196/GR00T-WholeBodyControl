@@ -2,7 +2,9 @@
 
 import argparse
 from collections import deque
-from contextlib import nullcontext
+from contextlib import nullcontext, ExitStack
+import tempfile
+import time
 import json
 import os
 from pathlib import Path
@@ -50,8 +52,25 @@ def play(args):
         display = viewer.launch_passive(sdk.m, d)
     else:
         display = nullcontext(None)
-    with display as window:
+    with ExitStack() as resources:
+        window = resources.enter_context(display)
+        locomotion = None
+        if args.mode == "headset" and args.legs == "planner":
+            from pm01.planner import PlannedReference
+            from pm01.headset import TO_ROBOT
+
+            temp = resources.enter_context(tempfile.TemporaryDirectory())
+            locomotion = PlannedReference(Planner(args.planner), cfg, Path(temp), 71)
+            upper = [
+                i
+                for i, name in enumerate(sdk.names)
+                if "SHOULDER" in name or "ELBOW" in name or "HEAD" in name
+            ]
+            head_history = deque(maxlen=11)
+            command = (0.0, 0.0)
+
         for line in sys.stdin:
+            started = time.perf_counter()
             if window and not window.is_running():
                 break
             packet = json.loads(line)
@@ -87,7 +106,21 @@ def play(args):
                 x = smpl_features(
                     packet["local_joints"], packet["root_wxyz"], base, packet.get("wrist")
                 )
-            obs = sdk.observations(d, ref, 0, previous, history)
+            index = 0
+            if locomotion:
+                head_history.append(
+                    TO_ROBOT.apply(packet["openxr_position"][2]) * args.tracker_scale
+                )
+                if len(head_history) == 11 and seq % 10 == 0:
+                    v = (head_history[-1] - head_history[0])[:2] * 5
+                    speed = float(np.linalg.norm(v))
+                    command = (
+                        (round(min(speed, 3.0), 1), round(float(np.arctan2(v[1], v[0])), 1))
+                        if speed >= 0.15
+                        else (0.0, 0.0)
+                    )
+                ref, index = locomotion.next(seq, command, d.qpos[:2])
+            obs = sdk.observations(d, ref, index, previous, history)
             with torch.inference_mode():
                 previous = (
                     actor(torch.from_numpy(x)[None], obs["actor_obs"])
@@ -95,6 +128,11 @@ def play(args):
                     .reshape(24)
                     .clip(-20, 20)
                 )
+                if locomotion:
+                    # The reference controller handles balance and travel. The tracker supplies arms and neck.
+                    planned = actor.actor(obs).numpy().reshape(24).clip(-20, 20)
+                    planned[upper] = previous[upper]
+                    previous = planned
             advance(sdk, d, previous, fifo)
             if window:
                 window.sync()
@@ -105,6 +143,7 @@ def play(args):
                     dict(
                         frame=seq,
                         sim_time_s=d.time,
+                        processing_ms=1000 * (time.perf_counter() - started),
                         root_xyz=d.qpos[:3].tolist(),
                         q=d.qpos[sdk.q].tolist(),
                         fallen=fallen,
