@@ -5,6 +5,7 @@ import csv
 import os
 from pathlib import Path
 import tempfile
+
 import joblib
 import numpy as np
 import torch
@@ -12,12 +13,13 @@ import torch
 
 def run(a):
     import mujoco
-    import wandb
-    from pm01.bones_retarget import G1_XML, load_csv
-    from pm01.evaluate import build_references, settings, SDKWalk, simulate
-    from pm01.modalities import ModeController, Replay, human_recording, load_actor, vr_from_g1
-    from pm01.paths import CONFIG, SDK, write, digest
     from omegaconf import OmegaConf
+    import wandb
+
+    from pm01.bones_retarget import G1_XML, load_csv
+    from pm01.evaluate import SDKWalk, build_references, settings, simulate
+    from pm01.modalities import ModeController, Replay, human_recording, load_actor, vr_from_g1
+    from pm01.paths import CONFIG, SDK, digest, write
 
     torch.set_num_threads(1)
     cfg = settings()
@@ -40,16 +42,18 @@ def run(a):
     ]
     rows = [candidates[i] for i in chosen]
     policy_sha = digest(a.policy)
-    controllers = {"robot": load_actor(a.policy)}
-    for mode, path in [("smpl", a.smpl_adapter), ("vr", a.vr_adapter)]:
-        for label in ("public", "aligned"):
-            ctl = ModeController(controllers["robot"], mode)
-            if label == "aligned":
-                ck = torch.load(path, map_location="cpu", weights_only=True)
-                if ck["mode"] != mode or ck["controller"] != policy_sha:
-                    raise ValueError("Mismatched adapter")
-                ctl.encoder.load_state_dict(ck["encoder"])
-            controllers[mode + "_" + label] = ctl.eval()
+    robot = load_actor(a.policy)
+    controllers = {"robot": robot}
+    if not a.tracker_only:
+        for mode, path in [("smpl", a.smpl_adapter), ("vr", a.vr_adapter)]:
+            for label in ("public", "aligned"):
+                ctl = ModeController(controllers["robot"], mode)
+                if label == "aligned":
+                    ck = torch.load(path, map_location="cpu", weights_only=True)
+                    if ck["mode"] != mode or ck["controller"] != policy_sha:
+                        raise ValueError("Mismatched adapter")
+                    ctl.encoder.load_state_dict(ck["encoder"])
+                controllers[mode + "_" + label] = ctl.eval()
     planner = None
     if a.headset or a.headset_only:
         from pm01.planner import Planner
@@ -59,14 +63,18 @@ def run(a):
         if a.headset_only:
             controllers = {"vr_headset": controllers["vr_headset"]}
     if a.tracker_adapter:
-        controller = ModeController(load_actor(a.policy), "headset")
-        checkpoint = torch.load(a.tracker_adapter, map_location="cpu", weights_only=True)
-        if checkpoint["mode"] != "headset" or checkpoint["controller"] != policy_sha:
-            raise ValueError("Headset adapter does not match the robot controller")
-        controller.encoder.load_state_dict(checkpoint["encoder"])
+        actor = robot
         if a.tracker_only:
             controllers = {}
-        controllers["headset"] = controller.eval()
+        for name, path in [("headset", a.tracker_adapter), ("headset_parent", a.tracker_baseline)]:
+            if path is None:
+                continue
+            controller = ModeController(actor, "headset")
+            checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+            if checkpoint["mode"] != "headset" or checkpoint["controller"] != policy_sha:
+                raise ValueError("Headset adapter does not match the robot controller")
+            controller.encoder.load_state_dict(checkpoint["encoder"])
+            controllers[name] = controller.eval()
     clipdict = {r["key"]: data[r["key"]] for r in rows}
     with tempfile.TemporaryDirectory() as tmp:
         refs = build_references(cfg, Path(tmp), clipdict)
@@ -161,6 +169,14 @@ def run(a):
                 unavailable_smpl_keys=missing_smpl,
                 independent_test_used=False,
                 policy_sha256=policy_sha,
+                tracker_sha256={
+                    label: digest(path)
+                    for label, path in [
+                        ("headset", a.tracker_adapter),
+                        ("headset_parent", a.tracker_baseline),
+                    ]
+                    if path
+                },
                 virtual_vr=True,
                 vr_lower_body={
                     "vr_aligned": "source G1 leg reference",
@@ -181,12 +197,16 @@ def main():
         "policy",
         "library",
         "bones",
-        "smpl-dir",
-        "smpl-adapter",
-        "vr-adapter",
         "output",
     ):
         p.add_argument("--" + n, type=Path, required=True)
+    for n in ("smpl-dir", "smpl-adapter", "vr-adapter"):
+        p.add_argument("--" + n, type=Path)
+    p.add_argument(
+        "--tracker-baseline",
+        type=Path,
+        help="Evaluate a paired parent adapter on identical motions and physics",
+    )
     p.add_argument("--sdk", type=Path)
     p.add_argument("--tracker-adapter", type=Path)
     p.add_argument("--tracker-only", action="store_true")
@@ -214,6 +234,12 @@ def main():
     a = p.parse_args()
     if a.tracker_only and not a.tracker_adapter:
         p.error("--tracker-only requires --tracker-adapter")
+    if a.tracker_only and (a.headset or a.headset_only):
+        p.error("Choose either --tracker-only or the planner headset panel")
+    if not a.tracker_only and not all((a.smpl_dir, a.smpl_adapter, a.vr_adapter)):
+        p.error("Multimodal evaluation requires --smpl-dir, --smpl-adapter and --vr-adapter")
+    if a.tracker_baseline and not a.tracker_adapter:
+        p.error("--tracker-baseline requires --tracker-adapter")
     if a.offset < 0:
         p.error("offset must be nonnegative")
     if a.count < 1:

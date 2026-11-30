@@ -1,0 +1,295 @@
+"""Test a delay-compensated velocity teacher in the serial EngineAI simulator."""
+
+import argparse
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import mujoco
+import numpy as np
+from scipy.spatial.transform import Rotation
+import yaml
+
+
+def sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+class VelocityTeacher:
+    def __init__(self, sdk, gait, residual):
+        import MNN
+
+        self.runtime = MNN
+        source = gait / "assets/config/pm01_edu"
+        self.config = cfg = yaml.safe_load((source / "rl_lab/default.yaml").read_text())
+        policy = source / cfg["policy_file"]
+        if sha(policy) != "a639e5215290a12e307e3425113a41900fe1e6e9cfec6a7cabf7124d9751b47a":
+            raise ValueError("Unexpected EngineAI walking policy")
+        self.net = MNN.Interpreter(str(policy))
+        self.session = self.net.createSession({"backend": "CPU", "numThread": 1})
+        self.input = self.net.getSessionInput(self.session, "obs")
+        self.output = self.net.getSessionOutput(self.session, "actions")
+        self.model = m = mujoco.MjModel.from_xml_path(
+            str(sdk.resolve() / "assets/resource/pm01_edu.xml")
+        )
+        names = [
+            j
+            for limb in yaml.safe_load((source / "model/default.yaml").read_text())["limbs"]
+            for j in limb["joints"]
+        ]
+        joints = [m.joint(name).id for name in names]
+        self.q, self.dq = m.jnt_qposadr[joints], m.jnt_dofadr[joints]
+        self.act = np.array([m.actuator("motor_" + name).id for name in names])
+        if names[:23] != cfg["active_joint_names"] or not np.isclose(m.opt.timestep, 0.002):
+            raise ValueError("Unexpected SDK joint order or timestep")
+        self.neutral, self.kp, self.kd, self.scale = [
+            np.concatenate(cfg[k])
+            for k in ("default_joint_q", "joint_kp", "joint_kd", "action_scale")
+        ]
+        self.stand = np.concatenate(
+            yaml.safe_load((source / "pd_stand/robot.yaml").read_text())["desired_joint_position"]
+        )
+        drive = sdk / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml"
+        self.clamp = yaml.safe_load(drive.read_text())["joint_override_converter_param"][
+            "damping_clamp"
+        ]
+        self.ranges = m.actuator_ctrlrange[self.act].T
+        self.floor = m.geom("floor").id
+        self.foot_bodies = [m.body("LINK_FOOT_" + side).id for side in "LR"]
+        self.feet = [
+            i for i in range(m.ngeom) if m.geom_bodyid[i] in self.foot_bodies and m.geom_contype[i]
+        ]
+        self.residual = np.load(residual) if residual else np.zeros((12, 45))
+        if self.residual.shape != (12, 45) or not np.isfinite(self.residual).all():
+            raise ValueError("Expected 12 by 45 residual weights")
+
+    def advance(self, state, position, damping):
+        for _ in range(5):
+            torque = self.kp * (position - state.qpos[self.q]) - damping * state.qvel[self.dq]
+            state.ctrl[self.act] = torque.clip(*self.ranges)
+            mujoco.mj_step(self.model, state)
+        mujoco.mj_forward(self.model, state)
+
+    def measure(self, condition):
+        seed, delay, profile, predict, cap, push = condition
+        m = self.model
+        state, forecast = mujoco.MjData(m), mujoco.MjData(m)
+        rng = np.random.default_rng(seed)
+        state.qpos[self.q] = self.stand
+        state.qpos[self.q[:12]] += rng.uniform(-0.012, 0.012, 12)
+        state.qpos[3:7] = Rotation.from_rotvec([*rng.uniform(-0.012, 0.012, 2), 0]).as_quat(
+            scalar_first=True
+        )
+        mujoco.mj_forward(m, state)
+        state.qpos[2] -= min(
+            mujoco.mj_geomDistance(m, state, self.floor, g, 2.0, None) for g in self.feet
+        )
+        mujoco.mj_forward(m, state)
+        damping = self.kd if profile == "nominal" else self.kd.clip(*self.clamp)
+        queue = deque([state.qpos[self.q].copy() for _ in range(delay // 10)])
+        hist = [deque(maxlen=15) for _ in range(5)]
+        prev = np.zeros(23)
+        forward = []
+        for tick in range(1000):
+            observed = state
+            if predict and queue:
+                mujoco.mj_copyData(forecast, m, state)
+                for queued in queue:
+                    self.advance(forecast, queued, damping)
+                observed = forecast
+            imu = Rotation.from_quat(observed.sensor("imu_quaternion").data, scalar_first=True)
+            gravity = imu.inv().apply([0, 0, -1])
+            omega = observed.sensor("imu_angular_velocity").data
+            pos = (observed.qpos[self.q] - self.neutral)[:23]
+            vel = observed.qvel[self.dq][:23]
+            for buf, value in zip(hist, (pos, vel, prev, omega, gravity), strict=True):
+                if not buf:
+                    buf.extend([value.copy()] * 14)
+                buf.append(value.copy())
+            goal = min((tick + (len(queue) if predict else 0)) / 200, 1.0) * 2.2
+            obs = (
+                np.concatenate([np.asarray(h).ravel() for h in hist] + [[min(goal, cap), 0, 0]])
+                .astype("f")
+                .reshape(1, -1)
+            )
+            M = self.runtime
+            self.input.copyFrom(
+                M.Tensor((1, 1128), M.Halide_Type_Float, obs, M.Tensor_DimensionType_Caffe)
+            )
+            if self.net.runSession(self.session) != 0:
+                raise RuntimeError("EngineAI policy failed")
+            prev = np.asarray(self.output.getData()).clip(
+                -self.config["action_clip"], self.config["action_clip"]
+            )
+            local = imu.inv().apply(observed.qvel[:3])
+            features = np.r_[
+                1.0,
+                (goal - local[0]) / 2,
+                local[1],
+                gravity[:2],
+                omega * 0.25,
+                pos[:12] * 2,
+                vel[:12] * 0.15,
+                prev[:12] * 0.4,
+                goal * 0.5,
+            ]
+            target = self.neutral.copy()
+            target[:23] += prev * self.scale
+            target[:12] += 0.35 * np.tanh(self.residual @ features.clip(-2, 2))
+            if push:
+                for side, body in enumerate(self.foot_bodies):
+                    touching = any(
+                        c.dist <= 0
+                        and self.floor in (c.geom1, c.geom2)
+                        and body in m.geom_bodyid[[c.geom1, c.geom2]]
+                        for c in observed.contact
+                    )
+                    if touching:
+                        target[side * 6 + 4] += push * np.clip(goal - local[0], 0, 1)
+            queue.append(target)
+            start = state.qpos[0]
+            self.advance(state, queue.popleft(), damping)
+            forward.append(float(state.qpos[0] - start) * 100)
+            if not np.isfinite(state.qpos).all():
+                raise FloatingPointError("Nonfinite simulation")
+            if state.qpos[2] < 0.48 or state.xmat[m.body("LINK_BASE").id, 8] < 0.7:
+                break
+        # Pair samples before scoring, matching the 50 Hz reference format.
+        speeds = np.asarray(forward[300:900])
+        valid = len(speeds) == 600
+        if valid:
+            speeds = speeds.reshape(-1, 2).mean(axis=1)
+        median, decile = (
+            (float(np.median(speeds)), float(np.quantile(speeds, 0.1))) if valid else (None, None)
+        )
+        alive = (
+            len(forward) == 1000
+            and state.qpos[2] >= 0.48
+            and state.xmat[m.body("LINK_BASE").id, 8] >= 0.7
+        )
+        return dict(
+            seed=seed,
+            delay_ms=delay,
+            profile=profile,
+            predict=predict,
+            command_cap=cap,
+            stance_ankle_gain=push,
+            seconds=len(forward) * 0.01,
+            completed=bool(alive),
+            median_mps=median,
+            p10_mps=decile,
+            fast=bool(alive and median >= 2 and decile >= 1.7),
+        )
+
+
+def init_worker(sdk, gait, residual):
+    global teacher
+    teacher = VelocityTeacher(sdk, gait, residual)
+
+
+def episode(condition):
+    return teacher.measure(condition)
+
+
+def main():
+    import wandb
+
+    p = argparse.ArgumentParser(description=__doc__)
+    for name in ("sdk", "gait", "output"):
+        p.add_argument("--" + name, type=Path, required=True)
+    p.add_argument("--residual", type=Path)
+    p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--no-wandb", action="store_true")
+    p.add_argument("--project", default="GEAR_SONIC_PM01_EDU")
+    a = p.parse_args()
+    if a.workers < 1:
+        p.error("Positive worker count required")
+    a.output.parent.mkdir(parents=True, exist_ok=True)
+    with (
+        ProcessPoolExecutor(
+            a.workers, initializer=init_worker, initargs=(a.sdk, a.gait, a.residual)
+        ) as pool,
+        wandb.init(
+            project=a.project,
+            group=os.getenv("PM01_GROUP"),
+            name="native-speed-queue-prediction",
+            dir=str(a.output.parent),
+            mode="disabled" if a.no_wandb else "online",
+        ) as run,
+    ):
+
+        def panel(params, seeds):
+            return list(
+                pool.map(
+                    episode,
+                    [
+                        (s, d, k, *params)
+                        for s in seeds
+                        for d in (0, 20, 40)
+                        for k in ("nominal", "sdk")
+                    ],
+                )
+            )
+
+        def rank(rows):
+            return (
+                sum(r["fast"] for r in rows),
+                sum(r["completed"] for r in rows),
+                float(
+                    np.mean(
+                        [
+                            min(r["median_mps"] - 2, r["p10_mps"] - 1.7) if r["completed"] else -3
+                            for r in rows
+                        ]
+                    )
+                ),
+            )
+
+        candidates = [
+            (True, cap, push) for cap in (1.0, 1.3, 1.6, 2.2) for push in (0.0, -0.12, 0.12)
+        ]
+        training = [panel(c, [80201]) for c in candidates]
+        best = max(range(len(training)), key=lambda i: rank(training[i]))
+        validation = panel(candidates[best], [81201, 81202])
+        control = panel((False, 1.0, 0.0), [81201, 81202])
+        confirmation = panel(candidates[best], [82201, 82202])
+        approved = all(r["fast"] for r in validation + confirmation)
+        report = dict(
+            command_mps=2.2,
+            train=training,
+            selected=candidates[best],
+            validation=validation,
+            control=control,
+            confirmation=confirmation,
+            reference_eligible=approved,
+            residual_sha256=sha(a.residual) if a.residual else None,
+            wandb=run.url,
+        )
+        tmp = a.output.with_suffix(".tmp")
+        tmp.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+        tmp.replace(a.output)
+        for label, rows in [
+            ("control", control),
+            ("validation", validation),
+            ("confirmation", confirmation),
+        ]:
+            run.summary.update(
+                {
+                    label + "/fast": rank(rows)[0],
+                    label + "/completed": rank(rows)[1],
+                    label + "/cases": len(rows),
+                }
+            )
+        run.summary["reference_eligible"] = approved
+        if not a.no_wandb:
+            run.save(
+                str(a.output.resolve()), base_path=str(a.output.parent.resolve()), policy="now"
+            )
+
+
+if __name__ == "__main__":
+    main()
