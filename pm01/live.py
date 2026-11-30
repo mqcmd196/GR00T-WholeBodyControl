@@ -12,7 +12,7 @@ import numpy as np
 import torch
 
 
-def play(args, output):
+def play(args, output, lines=None):
     from pm01.evaluate import SDKWalk, OfficialStand, settings, stand_pose
     from pm01.modalities import ModeController, load_actor, smpl_features, vr_features
     from pm01.paths import digest
@@ -40,6 +40,13 @@ def play(args, output):
     )
     from pm01.headset import HeadsetStream
 
+    from pm01.hand_position import HandPosition
+
+    hand_position = (
+        HandPosition(sdk, args.tracker_scale)
+        if getattr(args, "hands", "learned") == "position"
+        else None
+    )
     tracked = HeadsetStream(args.tracker_scale) if args.mode == "headset" else None
     history = [deque(maxlen=10) for _ in range(5)]
     fifo = deque([d.qpos[sdk.q].copy() for _ in range(args.delay_ms // 20)])
@@ -73,7 +80,7 @@ def play(args, output):
 
         start_time = None
         previous_smpl = None
-        for line in sys.stdin:
+        for line in sys.stdin if lines is None else lines:
             if args.realtime:
                 if start_time is None:
                     start_time = time.perf_counter()
@@ -162,6 +169,10 @@ def play(args, output):
                         )
                     else:
                         planned[upper] = previous[upper]
+                    if hand_position:
+                        planned = hand_position.command(
+                            d, planned, packet["openxr_position"], packet["openxr_xyzw"]
+                        )
                     previous = planned
             advance(sdk, d, previous, fifo)
             if window:
@@ -215,10 +226,18 @@ def main():
     )
     p.add_argument("--adapter", type=Path)
     p.add_argument("--viewer", action="store_true", help="Show the live simulated PM01 in MuJoCo")
+    p.add_argument(
+        "--hands",
+        choices=("learned", "position"),
+        default="learned",
+        help="Track relative hand positions with five-DoF arm IK during planned locomotion",
+    )
     p.add_argument("--legs", choices=("neutral", "planner"), default="neutral")
     p.add_argument("--planner", type=Path, help="Optional local pinned planner ONNX")
     p.add_argument("--delay-ms", type=int, choices=[0, 20, 40], default=0)
     a = p.parse_args()
+    if a.hands == "position" and (a.mode != "headset" or a.legs != "planner"):
+        p.error("--hands position requires --mode headset --legs planner")
     if a.mode == "headset" and not a.adapter:
         p.error("--mode headset requires its trained adapter")
     if not np.isfinite(a.tracker_scale) or a.tracker_scale <= 0:

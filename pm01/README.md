@@ -124,3 +124,16 @@ Rebuilding the native speed teacher from the public walking policy reproduced al
 Fitting the same 12×45 native policy residual under the delayed and compensated dynamics raised the sustained-running score from 5/12 for the parent to 12/12 on matched starts, then 12/12 on the additional starts. Each group covers two initial states, three delays and two damping settings. On the next 60 physically simulated trajectories, copying SDK positions directly into the training model failed the mesh-floor and soft-joint-limit checks. Converting joint angles by name, applying the training soft limits, and lifting the root by at most 27.2 mm yielded 48 training and 12 validation references that passed the existing checks at 50 Hz. [Delayed teacher](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/odqeusbj) · [Trajectory conversion](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/vfo19114)
 
 The optional speed pipeline now fits the delayed residual and checks twelve validation plus twelve additional simulated conditions. When the teacher passes, a prepared work directory with an exported SONIC policy can continue into reference generation, decoder training and student-only physics evaluation. A stand-alone invocation can pass `--student-work /scratch/trained-pm01 --policy /scratch/trained-pm01/finetune/last.pt`. The integrated `--speed-teacher` command uses the controller selected during its own run. Inspect `speed_teacher/teacher_selection.json` for the selected directories, training-data checks and evaluation status.
+
+Fitting the three-tracker encoder on all 5,897 paired BONES training clips (566,112 frames) raised mean validation tracking time from 3.85 to 4.00 seconds. The parent completed 19/96 cases and the candidate completed 18/96. The simulator bundle retains the parent adapter. [Three-tracker comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/zfl272ru)
+
+### Calibrated hand position during VR locomotion
+
+Pass `--mode headset --legs planner --hands position` to `pm01.live` to track hand displacements measured relative to the headset while the locomotion planner handles travel. The first frame calibrates both hands to their current simulated positions. Each five-joint arm uses a position Jacobian, joint limits, bounded target changes and feedback from its simulated pose. The learned tracker supplies an elbow posture. Use `--hands learned` for the original learned arm control.
+
+With the same virtual headset traveling at 0.65 m/s, raising only the left controller by 20 cm produced 20.1, 20.2 and 20.3 cm of robot hand displacement at 0, 20 and 40 ms. The paired resting-hand and lifting trials all ended upright. Displacement of the other hand stayed below 0.8 mm relative to its control trial. The learned arm control produced about 3.5 cm on this gesture. Each comparison measures seconds 4–5 of a six-second simulated trial in the robot root frame. [Calibrated hand control](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/v39a27g9) · [Learned arm control](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/ei9gyr3c)
+
+```bash
+python -m pm01.gesture_probe --work "$WORK" --policy "$POLICY" \
+  --adapter "$WORK/modes/headset.pt" --hands position --output hand-response.json
+```
