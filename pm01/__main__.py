@@ -83,6 +83,10 @@ def run(args):
     for path, sha in read(WORK / "prepared.json").items():
         if digest(WORK / path) != sha:
             raise ValueError(f"Prepared artifact changed: {path}")
+    # Kit bundles its own native libraries. Read the MuJoCo model before Isaac starts.
+    from pm01.sources import sdk_drive
+
+    sdk_drive()
     if args.through == "prepare":
         return
     for stage, total in counts.items():

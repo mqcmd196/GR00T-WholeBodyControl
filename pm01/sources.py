@@ -88,3 +88,30 @@ def prepare(checkpoint, gmr_origin, sdk_cache=False):
             gmr_patch=digest(CONFIG / "mink-limits.patch"),
         ),
     )
+
+
+def sdk_drive():
+    """Record SDK joint viscosity by name outside the Isaac Kit Python process."""
+    import mujoco
+    from omegaconf import OmegaConf
+    from pm01.paths import write
+
+    model_file = SDK / "assets/resource/pm01_edu.xml"
+    config_file = SDK / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml"
+    model = mujoco.MjModel.from_xml_path(str(model_file))
+    passive = {
+        model.joint(i).name: float(model.dof_damping[model.jnt_dofadr[i]])
+        for i in range(1, model.njnt)
+    }
+    if len(passive) != 24:
+        raise ValueError("Expected 24 named serial-SDK joints")
+    clamp = OmegaConf.load(config_file).joint_override_converter_param.damping_clamp
+    write(
+        ASSETS / "sdk_drive.json",
+        dict(
+            model_sha256=digest(model_file),
+            config_sha256=digest(config_file),
+            passive=passive,
+            damping_clamp=list(clamp),
+        ),
+    )

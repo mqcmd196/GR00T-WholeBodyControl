@@ -22,18 +22,12 @@ def setup_env(env, seed):
         or robot.joint_names != env.env.action_manager.get_term("joint_pos")._joint_names
     ):
         raise ValueError("Incorrect control clock or action order")
-    from pm01.evaluate import SDKWalk, settings
-    from pm01.paths import SDK
-    from omegaconf import OmegaConf
-
-    sdk = SDKWalk(settings())
+    sdk = read(WORK / "assets/sdk_drive.json")
     names = robot.joint_names
-    if set(names) != set(sdk.names):
+    if set(names) != set(sdk["passive"]):
         raise ValueError("SDK and Isaac joint names differ")
     kd = robot.data.joint_damping.clone()
-    clamp = OmegaConf.load(
-        SDK / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml"
-    ).joint_override_converter_param.damping_clamp
+    clamp = sdk["damping_clamp"]
     kd[1::2] = kd[1::2].clamp(*clamp)
     (drive,) = robot.actuators.values()
     if not drive.is_implicit_model or drive.damping.shape != kd.shape:
@@ -44,7 +38,7 @@ def setup_env(env, seed):
     torch.testing.assert_close(view.get_dof_dampings().to(kd.device), kd, rtol=0, atol=1e-5)
     friction = view.get_dof_friction_properties().clone().to(kd.device)
     passive = friction[:, :, 2].clone()
-    sdk_passive = kd.new_tensor([sdk.m.dof_damping[sdk.m.joint(name).dofadr[0]] for name in names])
+    sdk_passive = kd.new_tensor([sdk["passive"][name] for name in names])
     passive[2::4] = sdk_passive
     passive[3::4] = sdk_passive
     robot.write_joint_viscous_friction_coefficient_to_sim(passive)
