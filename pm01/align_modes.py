@@ -55,17 +55,14 @@ def samples(row, item, args, g1, order, rng):
     cmd = np.concatenate([q[f].reshape(-1, 240), dq[f].reshape(-1, 240)], axis=1).reshape(
         -1, 10, 48
     )
-    target, x = [], []
+    inverse = orientations(np.repeat(robot, 10, axis=0)).inv()
+    ori = (inverse * orientations(quat[f].reshape(-1, 4))).as_matrix()[:, :, :2].reshape(-1, 10, 6)
+    target = np.concatenate((cmd, ori, root), axis=2).reshape(len(indices), -1).astype("f")
+    if args.mode == "headset":
+        return torch.from_numpy(causal[indices]), torch.from_numpy(target)
+    x = []
     for j, t in enumerate(indices):
-        ori = (
-            (orientations(robot[j]).inv() * orientations(quat[f[j]]))
-            .as_matrix()[:, :, :2]
-            .reshape(10, 6)
-        )
-        target.append(np.concatenate([cmd[j], ori, root[j]], axis=1).ravel())
-        if args.mode == "headset":
-            x.append(causal[t])
-        elif args.mode == "smpl":
+        if args.mode == "smpl":
             fs = np.minimum(t + np.arange(10), length - 1)
             x.append(smpl_features(local[fs], body[fs], robot[j]))
         else:
@@ -79,9 +76,7 @@ def samples(row, item, args, g1, order, rng):
                     bundle["lower_dq"][t],
                 )
             )
-    return torch.tensor(np.stack(x), dtype=torch.float32), torch.tensor(
-        np.stack(target), dtype=torch.float32
-    )
+    return torch.tensor(np.stack(x), dtype=torch.float32), torch.from_numpy(target)
 
 
 def fit(args):
@@ -115,7 +110,15 @@ def fit(args):
     selected = [rows[i] for i in indices]
     g = mujoco.MjModel.from_xml_path(str(G1_XML))
     actor = load_actor(args.policy).requires_grad_(False)
-    policy = ModeController(actor, args.mode).to(args.device)
+    policy = ModeController(actor, args.mode)
+    if args.init_adapter:
+        ck = torch.load(args.init_adapter, map_location="cpu", weights_only=True)
+        if ck["controller"] != digest(args.policy) or ck["mode"] != args.mode or "context" in ck:
+            raise ValueError(
+                "Initial adapter must match the robot, input mode and latent-only architecture"
+            )
+        policy.load_adapter(ck)
+    policy.to(args.device)
     optimizer = torch.optim.AdamW(policy.encoder.parameters(), lr=args.lr)
     features, targets = [], []
     for row in selected:
@@ -159,6 +162,7 @@ def fit(args):
             dict(
                 mode=args.mode,
                 unavailable_source_keys=missing,
+                initial_adapter=digest(args.init_adapter) if args.init_adapter else None,
                 train_keys=[r["key"] for r in selected],
                 frames=len(x),
                 updates=args.steps,
@@ -177,6 +181,11 @@ def main():
     p.add_argument("--mode", choices=("smpl", "vr", "headset"), required=True)
     p.add_argument("--bones", type=Path)
     p.add_argument("--smpl-dir", type=Path)
+    p.add_argument(
+        "--init-adapter",
+        type=Path,
+        help="Optional existing encoder for the same controller and modality",
+    )
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--clips", type=int, default=256)
     p.add_argument("--frames", type=int, default=96)
