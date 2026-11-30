@@ -210,7 +210,7 @@ def main():
     p.add_argument(
         "--smpl-preview",
         choices=("hold", "predict"),
-        default="hold",
+        default="predict",
         help="Build the 10-frame horizon for a single incoming SMPL pose",
     )
     p.add_argument("--adapter", type=Path)

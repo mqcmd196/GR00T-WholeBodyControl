@@ -85,7 +85,17 @@ class VelocityTeacher:
                     bodies.add(body)
         return bodies
 
-    def measure(self, condition, *, stride=None, trajectory=None, compensate=False, steer=False):
+    def measure(
+        self,
+        condition,
+        *,
+        stride=None,
+        trajectory=None,
+        compensate=False,
+        steer=False,
+        ticks=1000,
+        speed_window=(300, 900),
+    ):
         seed, delay, profile, predict, cap, push = condition
         m = self.model
         state, forecast = mujoco.MjData(m), mujoco.MjData(m)
@@ -107,7 +117,10 @@ class VelocityTeacher:
         forward = []
         flight = []
         poses = [state.qpos.copy()] if trajectory is not None else None
-        for tick in range(1000):
+        start_tick, stop_tick = speed_window
+        if not (0 <= start_tick < stop_tick <= ticks and (stop_tick - start_tick) % 2 == 0):
+            raise ValueError("Invalid 50 Hz scoring window")
+        for tick in range(ticks):
             observed = state
             if predict and queue:
                 mujoco.mj_copyData(forecast, m, state)
@@ -183,7 +196,7 @@ class VelocityTeacher:
             start = state.qpos[0]
             self.advance(state, queue.popleft(), damping)
             forward.append(float(state.qpos[0] - start) * 100)
-            if 300 <= tick < 900:
+            if start_tick <= tick < stop_tick:
                 flight.append(not self.support(state))
             if poses is not None and tick % 2 == 1:
                 poses.append(state.qpos.copy())
@@ -192,15 +205,15 @@ class VelocityTeacher:
             if state.qpos[2] < 0.48 or state.xmat[m.body("LINK_BASE").id, 8] < 0.7:
                 break
         # Pair samples before scoring, matching the 50 Hz reference format.
-        speeds = np.asarray(forward[300:900])
-        valid = len(speeds) == 600
+        speeds = np.asarray(forward[start_tick:stop_tick])
+        valid = len(speeds) == stop_tick - start_tick
         if valid:
             speeds = speeds.reshape(-1, 2).mean(axis=1)
         median, decile = (
             (float(np.median(speeds)), float(np.quantile(speeds, 0.1))) if valid else (None, None)
         )
         alive = (
-            len(forward) == 1000
+            len(forward) == ticks
             and state.qpos[2] >= 0.48
             and state.xmat[m.body("LINK_BASE").id, 8] >= 0.7
         )

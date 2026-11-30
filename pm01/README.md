@@ -89,3 +89,21 @@ One of the second group's clips has no published SMPL pair. Both groups use virt
 With a virtual headset moving forward at 0.65 m/s and one hand gesturing, the buffered planner and three-point arm controller completed 500 physics-control ticks in 9.99 seconds after startup. Mean robot forward speed during seconds 2–9 was 0.56 m/s. Individual ticks exceeded the 20 ms budget in 28/500 cases. Scripted speed/heading control through the same buffered planner completed a 0.8 m/s forward command with mean measured speed of 0.81 m/s in the commanded direction. Both simulations ended upright. Physical peripherals and real-robot control have not been evaluated.
 
 The running experiment retained 25/32 generated training trajectories. On three held-out trajectories, the leg-Jacobian teacher increased mean tracking time from 5.70 to 6.44 seconds across the 18 delay/damping cases. It finished one trajectory in one condition, with measured median forward speed of 1.46 m/s. All 18 conditions missed the sustained 2.0 m/s criterion. The general controller remains the walking baseline. [Running PPO](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/6cs9t5ck) · [Foot-placement teacher](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/9a3pve22)
+
+### Single-frame SMPL, three-tracker actions and speed teachers
+
+Live SMPL accepts a single pose at 50 Hz. For each joint it estimates angular motion from the last two measured poses and decays that velocity over the ten-sample horizon. Pass `--smpl-preview hold` to repeat the current pose. An explicitly supplied ten-pose horizon goes straight to the SMPL encoder. With the same PM01 adapter, motions, initial states and physics, the results were:
+
+| SMPL input | First eight clips | Next eight clips |
+| --- | ---: | ---: |
+| Repeat the current pose | 9/48 | 23/42 |
+| Predict from the last two measured poses | 24/48 | 29/42 |
+| Recorded future poses | 33/48 | 30/42 |
+
+The second panel contained seven clips with a published SMPL pair. Each available clip has six conditions covering 0/20/40 ms and two drive damping settings. A clip may pass some of these conditions. Run `python -m pm01.mode_panel --smpl-stream-only --help` for the paired evaluation. [First panel](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/2gresj6y) · [Second panel](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/xrhitoo3)
+
+The optional `python -m pm01.fit_tracker_actions` trial labels student- and teacher-visited SDK states with the robot-reference controller's actions on training subjects. The first action-only fine-tune used 17,336 labeled steps in 192 rollouts. It finished 10/96 validation cases, compared with 19/96 for the original causal three-tracker adapter. The simulator-ready bundle retains that original adapter. [Paired evaluation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/r5vr3y6w)
+
+EngineAI's native 100 Hz gait can supply a simulation teacher. The optional research commands `pm01.native_speed`, `pm01.learn_native_stride`, `pm01.gait_feedback` and `pm01.plan_native_gait` use the serial SDK plant, the official `rl_lab/policies/pm01_amp_walk.mnn` file and the MNN Python runtime (tested on 3.6.2). Set `--sdk` and `--gait` to the EngineAI SDK root, or provide separate roots for the serial model and walking policy assets. `--residual` accepts optional 12×45 weights in NumPy format. The recorded teacher experiments started with an existing residual trained on PM01. Omitting it starts with zero residual correction.
+
+Predicting the state at the end of the pending 0/20/40 ms command queue and compensating drive damping via a bounded joint target correction reached the physical speed criterion in 9/12 validation cases (control 4/12) and 8/12 additional cases. The teacher stayed upright for all 24 ten-second episodes. The speed criterion requires median forward speed of 2.0 m/s and tenth percentile of 1.7 m/s over seconds 3–9. These numbers are for the native simulation teacher. [Drive feedback experiment](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pquuqw8n)
