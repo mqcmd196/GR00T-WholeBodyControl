@@ -162,6 +162,13 @@ On eight additional validation starts (`--split validation-extra`), six planned 
 
 As a training diagnostic, `--hold supported` latches the last loaded joint targets when both feet touch down and horizontal root speed drops below 0.20 m/s. In the native simulator the default met the combined criterion on 4/8 training starts and this static joint hold on 0/8. The latched targets lost balance after double support. [Native braking diagnostic](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/8qbmdmyq)
 
+To find braking examples in the prepared motion corpus and measure the current controller on them, run the following SDK diagnostic. It searches the training split for run, jog, sprint and braking names, measures speed along each recording's direction of travel for two seconds, then looks for a two-second quiet stance within three seconds. The output identifies the subject, source clip hash, time windows, reference speeds and physical outcomes at each delay and damping setting. These include sideways and backward travel.
+
+```bash
+python -m pm01.recorded_braking --work "$WORK" --data "$WORK/data" \
+  --policy "$POLICY" --out "$WORK/recorded-braking.json"
+```
+
 Fitting the three-tracker encoder on all 5,897 paired BONES training clips (566,112 frames) raised mean validation tracking time from 3.85 to 4.00 seconds. The parent completed 19/96 cases and the candidate completed 18/96. The simulator bundle retains the parent adapter. [Three-tracker comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/zfl272ru)
 
 ### Calibrated hand position during VR locomotion

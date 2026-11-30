@@ -9,18 +9,19 @@ import numpy as np
 import torch
 
 
-def score(positions, completed):
+def score(positions, completed, *, run_ticks=(150, 450), hold_ticks=(600, 700), heading=(1.0, 0.0)):
     """Use consecutive 50 Hz physical root positions for both independent plants."""
     xy = np.asarray(positions)
     velocity = 50 * np.diff(xy, axis=0)
-    run = velocity[150:450, 0]
-    hold = velocity[600:700]
+    run = velocity[slice(*run_ticks)] @ heading
+    start, end = hold_ticks
+    hold = velocity[start:end]
     median = p10 = hold_mean = hold_excursion = None
-    if len(run) == 300:
+    if len(run) == run_ticks[1] - run_ticks[0]:
         p10, median = np.quantile(run, [0.1, 0.5]).tolist()
-    if len(hold) == 100:
+    if len(hold) == end - start:
         hold_mean = float(np.linalg.norm(hold, axis=1).mean())
-        hold_excursion = float(np.linalg.norm(xy[600:701] - xy[600], axis=1).max())
+        hold_excursion = float(np.linalg.norm(xy[start : end + 1] - xy[start], axis=1).max())
     fast = median is not None and median >= 2 and p10 >= 1.7
     stopped = bool(
         completed and hold_mean is not None and hold_mean <= 0.15 and hold_excursion <= 0.20
