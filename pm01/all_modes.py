@@ -94,6 +94,19 @@ def run(args):
         if args.planner:
             opts += ["--planner", args.planner]
         execute("sim", opts)
+    execute(
+        "gesture_probe",
+        [
+            "--adapter",
+            root / "headset.pt",
+            "--hands",
+            "position",
+            "--output",
+            root / "walking_hand.json",
+            *(["--planner", args.planner] if args.planner else []),
+            *tracking,
+        ],
+    )
     write(
         root / "complete.json",
         dict(
@@ -101,5 +114,6 @@ def run(args):
             validation=digest(root / "validation.json"),
             planner_walk=digest(root / "walk.json"),
             planner_run=digest(root / "run.json"),
+            walking_hand=digest(root / "walking_hand.json"),
         ),
     )

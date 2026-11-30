@@ -23,6 +23,16 @@ def frames(count, speed, lift, axis="up"):
         yield json.dumps(dict(frame=i, openxr_position=pos.tolist(), openxr_xyzw=quat.tolist()))
 
 
+def root_velocity(rows, start_tick, end_tick):
+    """Mean world XY velocity between two completed 50 Hz ticks, if available."""
+    if len(rows) < end_tick:
+        return None
+    start, end = rows[start_tick - 1], rows[end_tick - 1]
+    elapsed = end["sim_time_s"] - start["sim_time_s"]
+    displacement = np.asarray(end["root_xyz"])[:2] - np.asarray(start["root_xyz"])[:2]
+    return (displacement / elapsed).tolist()
+
+
 def measure(args):
     import mujoco
     import wandb
@@ -68,6 +78,10 @@ def measure(args):
                     positions=np.asarray(positions),
                     count=len(rows),
                     upright=len(rows) == 300 and not rows[-1]["fallen"],
+                    root_velocity_mps={
+                        "2_to_6_s": root_velocity(rows, 100, 300),
+                        "4_to_5_s": root_velocity(rows, 200, 250),
+                    },
                 )
             )
         ref, moved = pair
@@ -80,6 +94,8 @@ def measure(args):
                 rest_ticks=ref["count"],
                 lift_ticks=moved["count"],
                 upright_both=ref["upright"] and moved["upright"],
+                rest_world_xy_velocity_mps=ref["root_velocity_mps"],
+                gesture_world_xy_velocity_mps=moved["root_velocity_mps"],
                 left_displacement_m=float(held[:, 0].mean()) if len(held) == 50 else None,
                 right_displacement_m=float(held[:, 1].mean()) if len(held) == 50 else None,
             )
@@ -106,6 +122,11 @@ def measure(args):
             ),
         )
         if not args.no_wandb:
+            for case in table:
+                for motion in ("rest", "gesture"):
+                    velocity = case[f"{motion}_world_xy_velocity_mps"]["2_to_6_s"]
+                    if velocity is not None:
+                        run.summary[f"{motion}_{case['delay_ms']}ms/forward_mps"] = velocity[0]
             run.save(
                 str(args.output.resolve()),
                 base_path=str(args.output.parent.resolve()),

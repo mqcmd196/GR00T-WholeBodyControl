@@ -139,3 +139,5 @@ python -m pm01.gesture_probe --work "$WORK" --policy "$POLICY" \
 ```
 
 On a separate forward-reaching command of 12 cm at 20 ms delay, the same controller produced 9.82 cm of forward left-hand displacement. The right-hand difference was 2.1 mm, and both six-second trials stayed upright. [Forward reach](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/ld2n0loi)
+
+The `--features all` recipe records walking speed and hand displacement from the same six SDK trials in `modes/walking_hand.json`. With the calibrated controller above and a 0.65 m/s forward command, measured forward speeds during seconds 2–6 were 0.58, 0.61 and 0.64 m/s with the left hand raised, at 0, 20 and 40 ms respectively. With hands at rest, the corresponding speeds were 0.70, 0.72 and 0.75 m/s. The report includes both world-frame velocity components and the speed during the 4–5 s hand-scoring interval. A trial that ends before a measurement window finishes has a null value for that window. [Walking and hand displacement in paired trials](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/6s0rs0cb)
