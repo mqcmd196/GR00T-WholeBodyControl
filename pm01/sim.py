@@ -41,6 +41,9 @@ def run(args):
         if args.packet:
             with np.load(args.packet,allow_pickle=False) as src:
                 packet = dict(src)
+            if args.mode=='smpl' and 'pose_aa' in packet:
+                from pm01.modalities import smpl_axis_angle
+                packet['local_joints'],packet['root_wxyz']=smpl_axis_angle(packet['pose_aa'])
         elif args.mode=='smpl' and args.smpl:
             joint,quat = human_recording(args.smpl)
             packet = dict(local_joints=joint,root_wxyz=quat)

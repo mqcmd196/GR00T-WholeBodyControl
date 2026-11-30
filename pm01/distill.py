@@ -20,10 +20,24 @@ def train():
     torch.manual_seed(cfg.seed)
     env = create_manager_env(cfg,'cuda:0',SimpleNamespace(headless=True))
     setup_env(env,cfg.seed)
-    teacher = build(False)
+    from gear_sonic.utils.obs_utils import get_group_term_obs_shape
+    raw = env.env
+    env_cfg = env.config
+    observation = env.reset(flatten_dict_obs=False)
+    for name,group in [('actor_obs','policy'),('critic_obs','critic')]:
+        env_cfg.obs.obs_dims[name] = env_cfg.robot.algo_obs_dim_dict[name] = raw.observation_space[group].shape[-1]
+    for group in raw.observation_space:
+        if group in ('policy','critic'):
+            continue
+        shapes,names,size = get_group_term_obs_shape(observation,group)
+        env_cfg.obs.group_obs_dims[group] = shapes
+        env_cfg.obs.group_obs_names[group] = names
+        env_cfg.obs.obs_dims[group] = env_cfg.robot.algo_obs_dim_dict[group] = size
+    env_cfg.robot.actions_dim = raw.action_space.shape[-1]
+    teacher = build(False,env_cfg)
     teacher.load_state_dict(torch.load(WORK/'teacher/last.pt',weights_only=True,map_location='cpu')['policy'])
     teacher = teacher.requires_grad_(False).to('cuda').eval()
-    student = build(True)
+    student = build(True,env_cfg)
     project(student,cfg.algo.config.actor.backbone)
     student.to('cuda')
     optimizer = torch.optim.AdamW([p for p in student.parameters() if p.requires_grad],lr=1e-4)

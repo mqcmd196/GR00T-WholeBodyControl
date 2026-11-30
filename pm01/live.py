@@ -27,6 +27,8 @@ def play(args):
         if ck['mode']!=args.mode or ck['controller']!=digest(args.policy):
             raise ValueError('Adapter was trained for a different controller')
         actor.encoder.load_state_dict(ck['encoder'])
+    from pm01.modalities import VRCalibration
+    calibration = VRCalibration() if args.mode=='vr' else None
     history = [deque(maxlen=10) for _ in range(5)]
     fifo = deque([d.qpos[sdk.q].copy() for _ in range(args.delay_ms//20)])
     previous = np.zeros(24)
@@ -38,7 +40,16 @@ def play(args):
         seq = packet['frame']
         base = d.xquat[sdk.base].copy()
         if args.mode=='vr':
+            if 'openxr_position' in packet:
+                calibrated=calibration.packet(packet['openxr_position'],packet['openxr_xyzw'],base)
+                packet={**calibrated,**packet}
             x = vr_features(packet['position'],packet['rotation'],packet['root_wxyz'],base,packet['lower_q'],packet['lower_dq'])
+        elif 'pose_aa' in packet:
+            from pm01.modalities import smpl_axis_angle
+            pose=np.asarray(packet['pose_aa'])
+            if pose.shape==(72,): pose=np.repeat(pose[None],10,axis=0)
+            joints,quat=smpl_axis_angle(pose)
+            x=smpl_features(joints,quat,base,packet.get('wrist'))
         else:
             x = smpl_features(packet['local_joints'],packet['root_wxyz'],base,packet.get('wrist'))
         obs = sdk.observations(d,ref,0,previous,history)

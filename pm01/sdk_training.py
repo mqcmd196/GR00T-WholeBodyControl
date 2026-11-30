@@ -13,10 +13,16 @@ from pm01.plant import advance
 from pm01.models import build, project
 
 class Episode:
-    def __init__(self,refs,weights,rng,speed_command=None):
+    def __init__(self,refs,weights,rng,speed_command=None,randomize_gains=False):
         self.cfg = settings()
         self.speed_command = speed_command
         self.sdk = SDKWalk(self.cfg)
+        self.gains = [self.sdk.kd.copy()]
+        if randomize_gains:
+            from pm01.paths import SDK
+            from omegaconf import OmegaConf
+            spec=OmegaConf.load(SDK/'assets/config/pm01_edu/joint_motor_transform_runner/default.yaml')
+            self.gains.append(self.sdk.kd.clip(*spec.joint_override_converter_param.damping_clamp))
         self.refs,self.keys,self.rng = refs,list(refs),rng
         self.weights = np.array([weights[k] for k in self.keys],dtype=float)
         self.weights /= self.weights.sum()
@@ -26,6 +32,7 @@ class Episode:
         original = self.refs[key]
         # Choose a contiguous episode, including the zero-time start half of the time.
         self.t = 0 if self.rng.random()<.5 else self.rng.integers(max(1,len(original['dof_pos'])-2))
+        self.sdk.kd=self.gains[self.rng.integers(len(self.gains))] if len(self.gains)>1 else self.gains[0]
         self.key = key
         self.ref=original
         pose={k:v[self.t:] for k,v in original.items()}
@@ -70,7 +77,7 @@ def save(path,payload):
     torch.save(payload,tmp)
     tmp.replace(path)
 
-def train(stage,total,envs,out,group,project_name,enabled,seed,save_every,*,bank=None,weights=None,warmstart=None,speed_command=None):
+def train(stage,total,envs,out,group,project_name,enabled,seed,save_every,*,bank=None,weights=None,warmstart=None,speed_command=None,retain=False):
     import wandb
     from pm01.paths import read
     torch.set_num_threads(2)
@@ -80,7 +87,7 @@ def train(stage,total,envs,out,group,project_name,enabled,seed,save_every,*,bank
     weights=weights or {r['key']:r['weight'] for r in read(DATA/'manifest.json')['clips'] if r['split']=='train'}
     with tempfile.TemporaryDirectory() as tmp:
         refs=build_references(settings(),Path(tmp),data)
-    plants=[Episode(refs,weights,rng,speed_command) for _ in range(envs)]
+    plants=[Episode(refs,weights,rng,speed_command,retain) for _ in range(envs)]
     obs=batch([plant.reset() for plant in plants])
     actor=build(stage!='teacher')
     actor.std.requires_grad_(False)
@@ -96,6 +103,14 @@ def train(stage,total,envs,out,group,project_name,enabled,seed,save_every,*,bank
     elif stage=='finetune':
         actor.load_state_dict(torch.load(WORK/'distill/last.pt',map_location='cpu',weights_only=True)['policy'])
         actor.actor_module.encoders.requires_grad_(False)
+    anchor=None
+    if retain:
+        if not warmstart:
+            raise ValueError('Retention needs a parent controller')
+        from copy import deepcopy
+        anchor=deepcopy(actor).requires_grad_(False).eval()
+        actor.requires_grad_(False)
+        actor.actor_module.decoders['g1_dyn'].module[-1].requires_grad_(True)
     critic=nn.Sequential(nn.Linear(1410,128),nn.Tanh(),nn.Linear(128,1))
     params=[p for p in actor.parameters() if p.requires_grad]+list(critic.parameters())
     opt=torch.optim.Adam(params,lr=1e-5 if stage in ('finetune','running') else 1e-4)
@@ -144,6 +159,10 @@ def train(stage,total,envs,out,group,project_name,enabled,seed,save_every,*,bank
                     prediction=actor(states).reshape(-1,24)
                     ratio=(Normal(prediction,.2).log_prob(a).sum(-1)-lp).exp()
                     loss=-torch.minimum(ratio*adv,ratio.clamp(.8,1.2)*adv).mean()+.25*(values(states)-ret).square().mean()
+                    if anchor is not None:
+                        with torch.no_grad():
+                            parent_action=anchor(states).reshape(-1,24)
+                        loss=loss+2*((prediction-parent_action)/.2).square().mean()
                     opt.zero_grad();loss.backward();nn.utils.clip_grad_norm_(params,1.,error_if_nonfinite=True);opt.step()
             run.log(dict(update=i,mean_reward=float(torch.stack(rewards).mean()),loss=float(loss.detach())))
             if i%save_every==0 or i==total:

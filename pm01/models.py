@@ -10,11 +10,11 @@ def settings():
     return OmegaConf.create(dict(obs=dict(group_obs_dims=dict(tokenizer=dims),group_obs_names=dict(tokenizer=list(dims))),
                                  robot=dict(actions_dim=24,algo_obs_dim_dict=dict(actor_obs=780,tokenizer=631))))
 
-def build(student):
+def build(student,env_config=None):
     cfg = OmegaConf.load(CONFIG/'training.yaml')
     if student:
         cfg.algo.config.actor.backbone = OmegaConf.load(CONFIG/'student.yaml')
-    return Actor(settings(),cfg.algo.config,cfg.algo.config.actor.backbone,input_obs_dict=True)
+    return Actor(settings() if env_config is None else env_config,cfg.algo.config,cfg.algo.config.actor.backbone,input_obs_dict=True)
 
 def project(student, interface):
     from gear_sonic.envs.env_utils.joint_utils import G1_ISAACLab_ORDER

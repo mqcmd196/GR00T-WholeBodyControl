@@ -35,6 +35,23 @@ def vr_features(position, rotation, root_wxyz, robot_wxyz, lower_q, lower_dq):
     return np.concatenate((array(lower_q,(10,12)).ravel(),array(lower_dq,(10,12)).ravel(),
           pos.ravel(),quat.ravel(),relative_6d(robot_wxyz,root_wxyz).ravel())).astype('f')
 
+def smpl_axis_angle(pose):
+    """Convert raw SMPL-24 axis angles (Y up, radians) with the released neutral skeleton."""
+    from gear_sonic.trl.utils.torch_transform import compute_human_joints
+    from pm01.paths import REPO
+    pose = np.asarray(pose,dtype=np.float32)
+    if pose.ndim!=2 or pose.shape[1]!=72 or not np.isfinite(pose).all():
+        raise ValueError('Expected T x 72 SMPL axis angles')
+    up = Rotation.from_euler('x',90,degrees=True)
+    root = up*Rotation.from_rotvec(pose[:,:3])
+    global_aa = torch.tensor(root.as_rotvec(),dtype=torch.float32)
+    with torch.no_grad():
+        joints = compute_human_joints(torch.from_numpy(pose[:,3:66]),global_aa,
+                    str(REPO/'gear_sonic/data/human/human_joints_info.pkl')).numpy()
+    root = root*Rotation.from_quat([.5,.5,.5,.5]).inv()
+    local = np.einsum('nij,nkj->nki',root.inv().as_matrix(),joints-joints[:,:1])
+    return local.astype('f'),root.as_quat(scalar_first=True).astype('f')
+
 def human_recording(path):
     """Released BONES SMPL files store pelvis-relative joint offsets in world axes (Z up)."""
     import joblib
@@ -113,3 +130,38 @@ def vr_from_g1(qpos, model):
     f = np.minimum(np.arange(len(qpos))[:,None]+5*np.arange(10),len(qpos)-1)
     return dict(position=np.asarray(pos),rotation=np.asarray(rot),root_wxyz=qpos[:,3:7],
                 lower_q=qpos[:,7:19][f],lower_dq=np.gradient(qpos[:,7:19],.02,axis=0)[f])
+
+class VRCalibration:
+    """Calibrate the first standing headset/grip poses against G1's neutral virtual trackers."""
+    def __init__(self):
+        import mujoco
+        from pm01.bones_retarget import G1_XML
+        from pm01.paths import CONFIG,read
+        from pm01.transfer_projection import pattern_values
+        model=mujoco.MjModel.from_xml_path(str(G1_XML))
+        q=model.qpos0.copy()
+        names=[model.joint(i).name for i in range(1,model.njnt)]
+        q[7:]=pattern_values(read(CONFIG/'g1_drive.json')['offset'],names)
+        neutral=vr_from_g1(np.tile(q,(2,1)),model)
+        self.targets=neutral['position'][0]
+        self.attitude=orientations(neutral['rotation'][0])
+        self.legs=neutral['lower_q'][0]
+        self.first=None
+        self.frame=Rotation.from_matrix([[0,0,-1],[-1,0,0],[0,1,0]])
+
+    def packet(self,position,quaternion,robot_root):
+        # OpenXR stage coordinates in metres with XYZW rotations. Order: left grip, right grip, head.
+        xyz=self.frame.apply(array(position,(3,3)))
+        xyzw=array(quaternion,(3,4))
+        world=self.frame*orientations(np.roll(xyzw,1,axis=-1))*self.frame.inv()
+        if self.first is None:
+            look=world[2].apply([1,0,0])
+            self.heading=Rotation.from_euler('z',np.arctan2(look[1],look[0]))
+            self.first=xyz.copy()
+            self.initial=world
+            self.robot_heading=orientations(robot_root)
+        local_pos=self.targets+self.heading.inv().apply(xyz-self.first)
+        local_rot=self.heading.inv()*world*self.initial.inv()*self.heading*self.attitude
+        return dict(position=local_pos,rotation=local_rot.as_quat(scalar_first=True),
+                    root_wxyz=self.robot_heading.as_quat(scalar_first=True),
+                    lower_q=self.legs,lower_dq=np.zeros((10,12)))

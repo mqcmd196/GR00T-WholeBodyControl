@@ -119,10 +119,12 @@ def convert(args):
     return key, report
 
 
-def prepare(bones, archive, profile, workers):
+def prepare(bones, archive, profile, workers, keys=None):
     sys.path.insert(0, str(GMR))
     with (CONFIG/'motions.tsv').open() as f:
         records = list(csv.DictReader(f, delimiter='\t'))
+    if keys is not None:
+        records=[r for r in records if r['key'] in keys]
     if profile == 'smoke':
         # Independent actors, the same real CSV/IK path and physics as the full job.
         groups = [[r for r in records if r['source'].endswith('.csv') and r['split'] == split]
@@ -135,6 +137,8 @@ def prepare(bones, archive, profile, workers):
     xml.write(DATA/'floor.xml')
     laf = {r['source']:r['sha256'] for r in records if r['source'].endswith('.bvh')}
     if laf:
+        seed_record=next(r for r in csv.DictReader((CONFIG/'motions.tsv').read_text().splitlines(),delimiter='\t') if r['source']=='walk1_subject1.bvh')
+        laf.setdefault(seed_record['source'],seed_record['sha256'])
         from general_motion_retargeting.utils.lafan1 import load_bvh_file
         with zipfile.ZipFile(archive) as z:
             for name, sha in laf.items():
