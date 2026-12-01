@@ -34,6 +34,7 @@ def extend(args):
     expected_step = recipe["updates"]["teacher"]
     parent_delay = "original"
     walk_sampling = None
+    parent_windows = None
     if args.from_continuation:
         origin = digest(parent / "last.pt")
         parent = args.from_continuation
@@ -48,6 +49,7 @@ def extend(args):
         expected_step = previous["target"]
         parent_delay = previous.get("delay_profile", "original")
         walk_sampling = previous.get("walk_sampling")
+        parent_windows = previous.get("walk_windows")
     source = parent / "last.pt"
     receipt = read(parent / "complete.json")
     source_step = receipt["updates"]
@@ -62,6 +64,21 @@ def extend(args):
     spec.update(parent=parent_digest, parent_updates=source_step, target=args.updates, keep_every=args.keep_every)
     if (args.delay_profile or parent_delay) == "uniform":
         spec["delay_profile"] = "uniform"
+    windows = getattr(args, "walk_windows", None)
+    if windows is not None:
+        windows = windows.resolve()
+        receipt = read(windows / "extension.json")
+        if (receipt["inputs"]["parent"] != prepared or set(receipt["files"]) != {"train.pkl", "manifest.json"}
+                or any(digest(windows / k) != v for k, v in receipt["files"].items())
+                or digest(windows / "windows.json") != receipt["inputs"]["windows_sha256"]):
+            raise ValueError("Walking extension differs from its frozen data or original recipe")
+        if parent_windows and parent_windows != receipt:
+            raise ValueError("Cannot replace the walking library of a resumed continuation")
+        if walk_sampling or args.walk_scores:
+            raise ValueError("Walking expansion and failure reweighting require separate comparisons")
+        spec["walk_windows"] = receipt
+    elif parent_windows:
+        raise ValueError("Supply --walk-windows for this expanded-data parent")
     if args.walk_scores:
         from pm01.walk_sampling import sampling_weights, training_walks
 
@@ -116,6 +133,8 @@ def extend(args):
         raise ValueError("Checkpoint and completion record disagree")
     cfg = OmegaConf.load(work / "teacher/train.yaml")
     cfg.algo.config.num_learning_iterations = args.updates - step
+    if windows is not None:
+        cfg.manager_env.commands.motion.motion_lib_cfg.motion_file = "${oc.env:PM01_WALK_DATA}/train.pkl"
     cfg.project_name = args.project
     cfg.wandb.wandb_group = record["group"]
     OmegaConf.save(cfg, out / "train.yaml")
@@ -133,6 +152,8 @@ def extend(args):
         PM01_KEEP_EVERY=str(args.keep_every),
         PYTHONPATH=str(REPO) + os.pathsep + os.environ.get("PYTHONPATH", ""),
     )
+    if windows is not None:
+        env["PM01_WALK_DATA"] = str(windows)
     subprocess.run([sys.executable, "-m", "pm01.ppo"], cwd=REPO, env=env, check=True)
     if not complete.exists() or read(complete)["updates"] != args.updates:
         raise RuntimeError("Teacher exited without the requested cumulative updates")
@@ -149,6 +170,7 @@ def main():
         help="Episode probabilities for 0, 20 and 40 ms: 50/30/20%% or equal thirds (default: inherit)",
     )
     parser.add_argument("--updates", required=True, type=int, help="Cumulative teacher update target")
+    parser.add_argument("--walk-windows", type=Path, help="Use a training library prepared by pm01.walk_windows")
     parser.add_argument("--walk-scores", type=Path,
                         help="Allocate the existing walking budget using this parent's pm01.walk_sampling scores")
     parser.add_argument("--save-every", type=int, default=100)

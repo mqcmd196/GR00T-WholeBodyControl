@@ -17,7 +17,7 @@ def save(path, payload):
     tmp.replace(path)
 
 
-def setup_env(env, seed, *, uniform_delay=False, walk_sampling=None):
+def setup_env(env, seed, *, uniform_delay=False, walk_sampling=None, motion_data=DATA):
     robot = env.env.scene["robot"]
     if (
         abs(env.env.step_dt - 0.02) > 1e-8
@@ -59,7 +59,7 @@ def setup_env(env, seed, *, uniform_delay=False, walk_sampling=None):
     delay.install(env)
     lib = env.motion_command.motion_lib
     lib.load_all_motions()
-    manifest = read(DATA / "manifest.json")
+    manifest = read(motion_data / "manifest.json")
     rows = {
         r["key"]: r["weight"]
         for r in manifest["clips"]
@@ -102,15 +102,22 @@ class StageCallback(TrainerCallback):
         self.out = Path(os.environ["PM01_STAGE_DIR"])
         plan = self.out / "continuation.json"
         inputs = read(plan)["inputs"] if os.environ["PM01_STAGE"] == "teacher" and plan.is_file() else {}
+        motion_data = DATA
+        walk_sampling = inputs.get("walk_sampling")
+        if inputs.get("walk_windows"):
+            from pm01.walk_sampling import training_walks
+
+            motion_data = Path(os.environ["PM01_WALK_DATA"])
+            walk_sampling = {"weights": training_walks(read(motion_data / "manifest.json"))}
         self.delay = setup_env(
             kw["env"], args.seed, uniform_delay=inputs.get("delay_profile") == "uniform",
-            walk_sampling=inputs.get("walk_sampling"),
+            walk_sampling=walk_sampling, motion_data=motion_data,
         )
         self.walk_counts = None
-        if inputs.get("walk_sampling"):
+        if walk_sampling:
             from pm01.walk_sampling import install_counts
 
-            self.walk_counts = install_counts(kw["env"], inputs["walk_sampling"]["weights"])
+            self.walk_counts = install_counts(kw["env"], walk_sampling["weights"])
         import wandb
 
         self.run = wandb.init(

@@ -114,6 +114,17 @@ python -m pm01.extend_teacher --work "$WORK" --from-continuation "$EXT_24K" \
   --walk-scores "$WALK_SCORES"
 ```
 
+The reweighted teacher finished 393/612 at both 30k and 36k. It completed 45 and 44 walking cases out of 96, including 13 and 12 out of 32 at 40 ms. On training walks, the 36k teacher finished 366/492, compared with 362 for the original 36k control and 339 for the 24k parent. On the eight training walks where the parent failed every trial, these counts were 30, 17 and 0 out of 96. All 41 walks were drawn during training. They accounted for 509,225 of 1,762,111 draws and 86,883,963 of 294,912,000 control frames. Both evaluation checkpoints missed the walking requirements for distillation. [Matched SDK results and per-clip exposure](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-walk-audit-423214)
+
+To expand walking coverage, select disjoint ten-second windows from the original **training** walking recordings. Each new window reserves a one-second IK warm-up. The converter checks the retargeted motion at 50 Hz. Within each recording, half the walking sampling probability stays with the original clips and half goes to accepted new clips. Each recording keeps its total probability. The original validation library is used at evaluation.
+
+```bash
+python -m pm01.walk_windows --work "$WORK" --out "$EXTRA_WALKS" --workers 4 \
+  --per-source 8 --checkpoint "$EXT_24K/last.pt"
+python -m pm01.extend_teacher --work "$WORK" --from-continuation "$EXT_24K" \
+  --walk-windows "$EXTRA_WALKS" --out "$EXT_WIDE_WALKS" --updates 36000 --keep-every 6000
+```
+
 ## Control the simulated PM01
 
 The student distilled from the 24k teacher was evaluated with the same input-encoder training budget, validation clips, three command delays and two drive settings as the first full-corpus student. These counts are completed SDK trials. Two of the 64 validation clips lack paired SMPL recordings. [Input-mode comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/sqzhjxk1)
