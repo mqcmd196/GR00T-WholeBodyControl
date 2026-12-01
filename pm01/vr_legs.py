@@ -53,8 +53,15 @@ class HeadsetLegs:
 
 
 class HeadsetControl:
-    def __init__(self, planner=None, seed=71):
+    def __init__(self, planner=None, seed=71, leg_fit=None):
         self.calibration = VRCalibration()
+        self.leg_fit = leg_fit
+        if leg_fit is not None:
+            from pm01.headset import HeadsetStream
+
+            if planner is not None:
+                raise ValueError("Choose one leg source")
+            self.trackers = HeadsetStream()
         self.legs = None
         if planner:
             import mujoco
@@ -67,7 +74,7 @@ class HeadsetControl:
     def packet(self, position, quaternion, robot_root):
         cal = self.calibration
         p = cal.packet(position, quaternion, robot_root)
-        if self.legs is None:
+        if self.legs is None and self.leg_fit is None:
             return p
         # Remove travel from the upper-body targets. The headset still supplies vertical motion.
         world = cal.frame.apply(position)
@@ -85,12 +92,15 @@ class HeadsetControl:
         p["rotation"] = (
             facing.inv() * Rotation.from_quat(p["rotation"], scalar_first=True)
         ).as_quat(scalar_first=True)
+        if self.leg_fit is not None:
+            p["lower_q"], p["lower_dq"] = self.leg_fit.predict(self.trackers.packet(position, quaternion))
+            return p
         return self.legs.update(p, delta, yaw)
 
 
-def tracker_packets(q, virtual, planner):
+def tracker_packets(q, virtual, planner, leg_fit=None):
     """Render only world-space hands and headset from mocap. Infer legs from these three poses."""
-    control = HeadsetControl(planner)
+    control = HeadsetControl(planner, leg_fit=leg_fit)
     frame = control.calibration.frame
     sequence = []
     for i, pose in enumerate(q):

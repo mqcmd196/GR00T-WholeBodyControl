@@ -1,7 +1,8 @@
 import numpy as np
+import pytest
 from scipy.spatial.transform import Rotation
 
-from pm01.smpl_stream import preview
+from pm01.smpl_stream import buffered_packets, preview
 
 
 def test_static_and_first_frame_match_across_axis_angle_wrap():
@@ -22,3 +23,27 @@ def test_angular_prediction_uses_only_the_given_pair_and_is_bounded():
     assert np.isclose(result[0], 0.5)
     assert np.all(np.diff(result) > 0)
     assert result[-1] < 0.5 + 4 * 0.2
+
+
+@pytest.mark.parametrize("length", [0, 3, 10, 17])
+def test_buffer_waits_for_measurements_and_flushes_per_frame_wrists(length):
+    received = []
+
+    def stream():
+        for i in range(length):
+            received.append(i)
+            yield dict(frame=i, pose_aa=np.full((24, 3), i), wrist=np.full(6, -i))
+
+    count = 0
+    for i, packet in enumerate(buffered_packets(stream())):
+        indices = np.minimum(i + np.arange(10), length - 1)
+        assert packet["frame"] == i and packet["latest_input_frame"] == received[-1] == indices[-1]
+        np.testing.assert_array_equal(packet["pose_aa"], np.tile(indices[:, None], (1, 72)))
+        np.testing.assert_array_equal(packet["wrist"], np.tile(-indices[:, None], (1, 6)))
+        count += 1
+    assert count == length
+
+
+def test_buffer_rejects_sequence_gaps_before_emitting_first_pose():
+    with pytest.raises(ValueError, match="out-of-order"):
+        next(buffered_packets(dict(frame=i, pose_aa=np.zeros(72)) for i in (0, 2)))

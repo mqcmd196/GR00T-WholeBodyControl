@@ -100,6 +100,42 @@ python -m pm01.extend_teacher --work "$WORK" --from-continuation "$EXT_24K" \
 
 ## Control the simulated PM01
 
+The student distilled from the 24k teacher was evaluated with the same input-encoder training budget, validation clips, three command delays and two drive settings as the first full-corpus student. These counts are completed SDK trials. Two of the 64 validation clips lack paired SMPL recordings. [Input-mode comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/sqzhjxk1)
+
+| Input | First student | Student from 24k teacher |
+| --- | ---: | ---: |
+| Robot reference | 203/384 | 280/384 |
+| Aligned SMPL with recorded pose lookahead | 207/372 | 266/372 |
+| Aligned VR with reference legs | 193/384 | 272/384 |
+| Three tracked poses and causal history | 45/384 | 58/384 |
+| Calibrated three-point VR with planner leg targets | 53/384 | 47/384 |
+
+With a 0.65 m/s simulated headset command, the 24k teacher's student stayed upright for six seconds in all six resting-hand and hand-lift trials. During the gesture it traveled forward at 0.59–0.62 m/s. A 20 cm left-hand lift produced 20.29–20.35 cm of displacement, with at most 0.59 mm of displacement of the right hand relative to the paired rest trial. This operational test uses a robot-reference locomotion planner and calibrated five-joint arm IK. [Paired walking and hand response](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/gr36hs77)
+
+To identify which VR inputs limit motion imitation, evaluate the same controller on four combinations of upper-body and leg inputs. The two upper-body choices are calibrated headset and hand poses with estimated root orientation, or recorded upper-body poses with recorded root orientation. Both are crossed with planner leg targets and recorded leg targets. The mixed-input conditions require motion capture during evaluation. Use the VR adapter fitted to the checkpoint passed as `--policy`. Repeat with `--offset 8` and a separate output to measure the next eight clips.
+
+```bash
+python -m pm01.mode_panel --vr-component-probe --work "$WORK" --policy "$STUDENT_OUT/last.pt" \
+  --vr-adapter "$ADAPTERS/vr.pt" --library "$WORK/data/validation.pkl" \
+  --bones "$BONES" --planner "$PLANNER" --seed 41 --count 8 --offset 0 --output vr-components-0.json
+```
+
+Across the first and next eight clips, three-point VR with planner legs finished 0/48 and 0/48 trials. Supplying recorded legs while retaining the three-point upper-body estimate raised this to 12/48 and 14/48. Supplying the recorded upper body and root while retaining planner legs gave 0/48 and 3/48. With both inputs recorded, the same controller finished 27/48 and 30/48. [First eight clips](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/51j466xl) · [Next eight clips](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/2ueiu1t2)
+
+To test how much leg motion can be recovered from the trackers, fit leg angle and angular velocity targets to the preceding 0.54 s of measured poses. The following CPU diagnostic uses only training subjects for the fit and keeps the SONIC controller and VR adapter fixed.
+
+```bash
+python -m pm01.tracker_leg_fit --work "$WORK" --library "$WORK/data/train.pkl" \
+  --bones "$BONES" --output "$ADAPTERS/legs.npz"
+python -m pm01.mode_panel --work "$WORK" --library "$WORK/data/validation.pkl" \
+  --policy "$STUDENT_OUT/last.pt" --vr-adapter "$ADAPTERS/vr.pt" --bones "$BONES" \
+  --vr-leg-fit "$ADAPTERS/legs.npz" --count 64 --seed 41 --output fitted-legs.json
+```
+
+The fit used 16,384 frames from 256 training clips and 126 people. All 27 validation subjects were held out. The fitted legs finished 52/384 trials with 2.92 s mean tracking time, compared with 47/384 and 2.82 s for planner legs, and 58/384 and 3.40 s for the direct three-tracker encoder. The fit finished 0/48 in each of the two prespecified eight-clip groups and remains an evaluation option. [Fit](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/vd8lyprv) · [First 32 clips](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/m32s3kmz) · [Next 32 clips](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/i6xuv8rz)
+
+On those groups, the 24k teacher’s student with raw single-pose SMPL and immediate extrapolation finished 12/48 and 18/42 trials. Buffering nine additional measurements gave 26/48 and 28/42, matching the completion counts obtained with the original recorded joint positions. One clip in the second group lacks paired SMPL. To repeat the comparison, run `pm01.mode_panel --smpl-stream-only --smpl-methods predict buffered` with the SMPL adapter and data paths. [Buffered SMPL, first group](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/6yjzvp0j) · [Second group](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/u3su0s0b)
+
 To compare a SONIC student with its direct teacher on a planner command, pass the same planner, starting CSV, seed and command to `pm01.sim` for both. Use `--direct-teacher --policy "$EXT_24K/last.pt"` for the teacher. At 0.8 m/s the teacher also completed 6/6 trials. At 2.2 m/s it completed 0/6 and reached a tracking limit after 3.20–3.80 s. The teacher exceeded its base-position limit in four of the fast trials and its foot-position limit in two. The student exceeded its foot-position limit in all six. [Direct teacher planner trials](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/fkgulkid)
 
 Set `WORK` to your own completed run. Select the eager checkpoint for the simulator tools. If you used an external SDK cache, set `PM01_SDK` to the same directory.
@@ -161,7 +197,7 @@ The running experiment retained 25/32 generated training trajectories. On three 
 
 ### Single-frame SMPL, three-tracker actions and speed teachers
 
-Live SMPL accepts a single pose at 50 Hz. For each joint it estimates angular motion from the last two measured poses and decays that velocity over the ten-sample horizon. Pass `--smpl-preview hold` to repeat the current pose. An explicitly supplied ten-pose horizon goes straight to the SMPL encoder. With the same PM01 adapter, motions, initial states and physics, the results were:
+Live SMPL accepts a single pose at 50 Hz. For each joint it estimates angular motion from the last two measured poses and decays that velocity over the ten-sample horizon. Pass `--smpl-preview hold` to repeat the current pose. For motion playback where 180 ms of input lag is acceptable, `pm01.live --mode smpl --smpl-preview buffered` waits for nine more measured frames before stepping each pose. Give it one `pose_aa` and optionally six `wrist` values per frame. Output identifies both the simulated `frame` and the `latest_input_frame` used. At end of input the last pose fills the trailing horizons. The 180 ms measures the input buffer alone. An explicitly supplied ten-pose horizon goes straight to the default SMPL path. With the same PM01 adapter, motions, initial states and physics, the results were:
 
 | SMPL input | First eight clips | Next eight clips |
 | --- | ---: | ---: |

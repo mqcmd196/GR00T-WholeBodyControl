@@ -1,5 +1,7 @@
 """Generate the SONIC pose horizon from a causal 50 Hz SMPL-24 stream."""
 
+from collections import deque
+
 import numpy as np
 from scipy.spatial.transform import Rotation
 
@@ -27,10 +29,53 @@ def preview(poses, previous, method):
     return pred.as_rotvec().reshape(-1, 10, 72).astype("f")
 
 
+def buffered_packets(packets):
+    """Emit frame t after receiving t+9. A finite stream repeats its last pose at EOF."""
+    window = deque()
+
+    def oldest():
+        samples = list(window)
+        samples += [samples[-1]] * (10 - len(samples))
+        first = dict(window.popleft())
+        first["pose_aa"] = np.stack([p["pose_aa"] for p in samples])
+        if "wrist" in first:
+            first["wrist"] = np.stack([p["wrist"] for p in samples])
+        first["latest_input_frame"] = samples[-1]["frame"]
+        return first
+
+    has_wrist = None
+    for index, packet in enumerate(packets):
+        if packet["frame"] != index:
+            raise ValueError("Missing or out-of-order 50 Hz SMPL input frame")
+        pose = np.asarray(packet["pose_aa"], dtype=np.float32)
+        if pose.shape not in ((72,), (24, 3)) or not np.isfinite(pose).all():
+            raise ValueError("Buffered SMPL input requires one finite 72-value pose per frame")
+        if has_wrist is None:
+            has_wrist = "wrist" in packet
+        if ("wrist" in packet) != has_wrist:
+            raise ValueError("Wrist data must be present throughout the buffered stream or omitted")
+        sample = dict(packet, pose_aa=pose.reshape(72))
+        if has_wrist:
+            wrist = np.asarray(sample["wrist"], dtype=np.float32)
+            if wrist.shape != (6,) or not np.isfinite(wrist).all():
+                raise ValueError("Expected six finite wrist values per buffered input frame")
+            sample["wrist"] = wrist
+        window.append(sample)
+        if len(window) == 10:
+            yield oldest()
+    while window:
+        yield oldest()
+
+
 def recording(poses, method):
     from pm01.modalities import smpl_axis_angle
 
     poses = np.asarray(poses).reshape(-1, 72)
+    if method == "buffered":
+        # FK is frame-local. Apply it once per input and use the same endpoint padding as live.
+        joints, roots = smpl_axis_angle(poses)
+        indices = np.minimum(np.arange(len(poses))[:, None] + np.arange(10), len(poses) - 1)
+        return dict(local_joints=joints[indices], root_wxyz=roots[indices])
     prev = np.concatenate([poses[:1], poses[:-1]])
     xyz, quat = [], []
     for start in range(0, len(poses), 32):

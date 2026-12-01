@@ -80,7 +80,13 @@ def play(args, output, lines=None):
 
         start_time = None
         previous_smpl = None
-        for line in sys.stdin if lines is None else lines:
+        packets = map(json.loads, sys.stdin if lines is None else lines)
+        buffered_smpl = args.mode == "smpl" and args.smpl_preview == "buffered"
+        if buffered_smpl:
+            from pm01.smpl_stream import buffered_packets
+
+            packets = buffered_packets(packets)
+        for packet in packets:
             if args.realtime:
                 if start_time is None:
                     start_time = time.perf_counter()
@@ -88,7 +94,6 @@ def play(args, output, lines=None):
             started = time.perf_counter()
             if window and not window.is_running():
                 break
-            packet = json.loads(line)
             if packet["frame"] != seq + 1:
                 raise ValueError("Missing or out-of-order 50 Hz input frame")
             seq = packet["frame"]
@@ -183,6 +188,7 @@ def play(args, output, lines=None):
                 json.dumps(
                     dict(
                         frame=seq,
+                        **({"latest_input_frame": packet["latest_input_frame"]} if buffered_smpl else {}),
                         sim_time_s=d.time,
                         wall_time_s=(time.perf_counter() - start_time)
                         if start_time is not None
@@ -220,9 +226,9 @@ def main():
     )
     p.add_argument(
         "--smpl-preview",
-        choices=("hold", "predict"),
+        choices=("hold", "predict", "buffered"),
         default="predict",
-        help="Build the 10-frame horizon for a single incoming SMPL pose",
+        help="Build the 10-frame horizon from single poses; buffered adds 180 ms at 50 Hz",
     )
     p.add_argument("--adapter", type=Path)
     p.add_argument("--viewer", action="store_true", help="Show the live simulated PM01 in MuJoCo")
@@ -236,6 +242,8 @@ def main():
     p.add_argument("--planner", type=Path, help="Optional local pinned planner ONNX")
     p.add_argument("--delay-ms", type=int, choices=[0, 20, 40], default=0)
     a = p.parse_args()
+    if a.smpl_preview == "buffered" and a.mode != "smpl":
+        p.error("--smpl-preview buffered requires --mode smpl")
     if a.hands == "position" and (a.mode != "headset" or a.legs != "planner"):
         p.error("--hands position requires --mode headset --legs planner")
     if a.mode == "headset" and not a.adapter:
