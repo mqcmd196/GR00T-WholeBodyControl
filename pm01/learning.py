@@ -17,7 +17,7 @@ def save(path, payload):
     tmp.replace(path)
 
 
-def setup_env(env, seed, *, uniform_delay=False):
+def setup_env(env, seed, *, uniform_delay=False, walk_sampling=None):
     robot = env.env.scene["robot"]
     if (
         abs(env.env.step_dt - 0.02) > 1e-8
@@ -55,17 +55,26 @@ def setup_env(env, seed, *, uniform_delay=False):
         verified=True,
     )
     write(Path(os.environ["PM01_STAGE_DIR"]) / "drive_profiles.json", records)
-    delay = TargetDelay(robot.data.joint_pos, seed, uniform=uniform_delay)
+    delay = TargetDelay(robot.data.joint_pos, seed, uniform=uniform_delay, count_frames=bool(walk_sampling))
     delay.install(env)
     lib = env.motion_command.motion_lib
     lib.load_all_motions()
+    manifest = read(DATA / "manifest.json")
     rows = {
         r["key"]: r["weight"]
-        for r in read(DATA / "manifest.json")["clips"]
+        for r in manifest["clips"]
         if r["split"] == "train"
     }
     if set(rows) != set(lib.curr_motion_keys):
         raise ValueError("Motion sampling manifest does not match training library")
+    if walk_sampling:
+        from pm01.walk_sampling import training_walks
+
+        original = training_walks(manifest)
+        revised = walk_sampling["weights"]
+        if revised.keys() != original.keys() or abs(sum(revised.values()) - sum(original.values())) > 1e-8:
+            raise ValueError("Walking keys or total sampling weight changed")
+        rows.update(revised)
     weights = lib._sampling_batch_prob.new_tensor([rows[k] for k in lib.curr_motion_keys])
     weights /= weights.sum()
     lib._sampling_batch_prob = weights
@@ -94,8 +103,14 @@ class StageCallback(TrainerCallback):
         plan = self.out / "continuation.json"
         inputs = read(plan)["inputs"] if os.environ["PM01_STAGE"] == "teacher" and plan.is_file() else {}
         self.delay = setup_env(
-            kw["env"], args.seed, uniform_delay=inputs.get("delay_profile") == "uniform"
+            kw["env"], args.seed, uniform_delay=inputs.get("delay_profile") == "uniform",
+            walk_sampling=inputs.get("walk_sampling"),
         )
+        self.walk_counts = None
+        if inputs.get("walk_sampling"):
+            from pm01.walk_sampling import install_counts
+
+            self.walk_counts = install_counts(kw["env"], inputs["walk_sampling"]["weights"])
         import wandb
 
         self.run = wandb.init(
@@ -118,6 +133,8 @@ class StageCallback(TrainerCallback):
             self.offset = p["updates"]
             if self.delay.frame_counts is not None and self.offset > inputs["parent_updates"]:
                 self.delay.frame_counts.copy_(p["delay_frame_counts"])
+                if self.walk_counts is not None:
+                    self.walk_counts.copy_(p["walk_counts"])
         else:
             self.persist(0, kw, "initial.pt")
 
@@ -131,6 +148,8 @@ class StageCallback(TrainerCallback):
         )
         if self.delay.frame_counts is not None:
             checkpoint["delay_frame_counts"] = self.delay.frame_counts.cpu()
+        if self.walk_counts is not None:
+            checkpoint["walk_counts"] = self.walk_counts.cpu()
         save(self.out / name, checkpoint)
 
     def on_step_end(self, args, state, control, **kw):
@@ -154,6 +173,9 @@ class StageCallback(TrainerCallback):
             if self.delay.frame_counts is not None and step % 100 == 0:
                 for delay_ms, count in zip((0, 20, 40), self.delay.frame_counts.tolist()):
                     metrics[f"teacher/frames_{delay_ms}ms"] = count
+                if self.walk_counts is not None:
+                    draws, frames = self.walk_counts[:, 1:].sum(dim=1).tolist()
+                    metrics.update(training_walk_draws=draws, training_walk_frames=frames)
             self.run.log(metrics)
 
     def on_train_end(self, args, state, control, **kw):

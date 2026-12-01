@@ -33,6 +33,7 @@ def extend(args):
     parent = work / "teacher"
     expected_step = recipe["updates"]["teacher"]
     parent_delay = "original"
+    walk_sampling = None
     if args.from_continuation:
         origin = digest(parent / "last.pt")
         parent = args.from_continuation
@@ -46,6 +47,7 @@ def extend(args):
         spec["root_teacher"] = origin
         expected_step = previous["target"]
         parent_delay = previous.get("delay_profile", "original")
+        walk_sampling = previous.get("walk_sampling")
     source = parent / "last.pt"
     receipt = read(parent / "complete.json")
     source_step = receipt["updates"]
@@ -60,6 +62,21 @@ def extend(args):
     spec.update(parent=parent_digest, parent_updates=source_step, target=args.updates, keep_every=args.keep_every)
     if (args.delay_profile or parent_delay) == "uniform":
         spec["delay_profile"] = "uniform"
+    if args.walk_scores:
+        from pm01.walk_sampling import sampling_weights, training_walks
+
+        scores = read(args.walk_scores)
+        if (scores["checkpoint_sha256"] != parent_digest
+                or scores["train_sha256"] != prepared["data/train.pkl"]
+                or scores["manifest_sha256"] != prepared["data/manifest.json"]):
+            raise ValueError("Walking scores must come from this parent and its training set")
+        base = training_walks(read(work / "data/manifest.json"))
+        weights = sampling_weights(base, scores["cases"])
+        if weights != scores["weights"] or weights == base:
+            raise ValueError("Walking scores do not support the proposed sampling distribution")
+        walk_sampling = dict(weights=weights, scores_sha256=digest(args.walk_scores), teacher_sha256=parent_digest)
+    if walk_sampling:
+        spec["walk_sampling"] = walk_sampling
     plan = out / "continuation.json"
     if plan.exists():
         record = read(plan)
@@ -132,6 +149,8 @@ def main():
         help="Episode probabilities for 0, 20 and 40 ms: 50/30/20%% or equal thirds (default: inherit)",
     )
     parser.add_argument("--updates", required=True, type=int, help="Cumulative teacher update target")
+    parser.add_argument("--walk-scores", type=Path,
+                        help="Allocate the existing walking budget using this parent's pm01.walk_sampling scores")
     parser.add_argument("--save-every", type=int, default=100)
     parser.add_argument("--keep-every", type=int, default=0, help="Retain a numbered checkpoint at this interval")
     parser.add_argument("--project", default="GEAR_SONIC_PM01_EDU")

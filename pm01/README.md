@@ -98,6 +98,20 @@ python -m pm01.extend_teacher --work "$WORK" --from-continuation "$EXT_24K" \
   --out "$EXT_UNIFORM" --updates 36000 --keep-every 6000 --delay-profile uniform
 ```
 
+With uniform draws, the 30k and 36k teachers completed 392 and 408 of the 612 SDK trials. New-subject completions rose to 326 and 345 out of 432. Walking fell to 42 and 39 out of 96. At 40 ms, the counts were 14 and 9 out of 32, compared with 16 for the 24k parent and 9 and 12 for the original same-update controls. Of the 294,912,000 additional training frames, 35.18%, 34.29% and 30.53% had 0, 20 and 40 ms delay respectively. Both checkpoints missed the walking criterion for distillation. [30k SDK evaluation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/gv4nsiwv) · [36k SDK evaluation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/d1ibu5im)
+
+To test the training coverage of walking, score each recorded LAFAN training walk with the parent teacher across both starts, both damping settings and all three delays. The continuation below assigns half the original walking probability in its existing proportions and half in proportion to those weights times the observed failure fraction. The 24k teacher completed 339/492 training cases. Eight of the 41 walks failed all 12 conditions, while 16 completed all 12. The walking group retains 28.84% of the normalized draw probability. [Training walks](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/s9nfhfml)
+
+Checkpoints record sampled starts and actual control frames for each training walk (columns 1 onward in sorted key order, with other clips in column 0).
+
+```bash
+python -m pm01.walk_sampling --work "$WORK" --checkpoint "$EXT_24K/last.pt" \
+  --workers 4 --output "$WALK_SCORES"
+python -m pm01.extend_teacher --work "$WORK" --from-continuation "$EXT_24K" \
+  --out "$EXT_WALKS" --updates 36000 --keep-every 6000 --delay-profile original \
+  --walk-scores "$WALK_SCORES"
+```
+
 ## Control the simulated PM01
 
 The student distilled from the 24k teacher was evaluated with the same input-encoder training budget, validation clips, three command delays and two drive settings as the first full-corpus student. These counts are completed SDK trials. Two of the 64 validation clips lack paired SMPL recordings. [Input-mode comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/sqzhjxk1)
