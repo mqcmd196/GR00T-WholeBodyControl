@@ -118,6 +118,8 @@ The reweighted teacher finished 393/612 at both 30k and 36k. It completed 45 and
 
 To expand walking coverage, select disjoint ten-second windows from the original **training** walking recordings. Each new window reserves a one-second IK warm-up. The converter checks the retargeted motion at 50 Hz. Within each recording, half the walking sampling probability stays with the original clips and half goes to accepted new clips. Each recording keeps its total probability. The original validation library is used at evaluation.
 
+Eight recordings yielded 63 candidate windows. Of these, 55 passed and eight exceeded the joint velocity or penetration limits. On the 55 added training windows, the 24k parent completed 88/220 trials at zero delay, 70/220 at 20 ms and 49/220 at 40 ms. It completed all 12 conditions on five windows and none on 27. The expanded training library contains 6,079 clips. [Parent performance on the new training windows](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/ji7l3tg4)
+
 ```bash
 python -m pm01.walk_windows --work "$WORK" --out "$EXTRA_WALKS" --workers 4 \
   --per-source 8 --checkpoint "$EXT_24K/last.pt"
