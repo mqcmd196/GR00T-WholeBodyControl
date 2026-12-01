@@ -89,6 +89,15 @@ With the 24,000-update teacher, SONIC completed 376/612 validation trials at the
 
 For a 0.8 m/s planner command, the 24k teacher's student completed all six SDK trials across two damping settings and 0, 20 and 40 ms of delay. Median forward speed over seconds 3–9 ranged from 0.65 to 0.72 m/s. At a 2.2 m/s command, tracking ended after 2.12–3.86 s in all six trials. Separately, on 14 training motions containing a measured run and stop, it completed 12/84 trials and held the stop in two. None met the running-speed criterion. [Planner trials](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/9fn6skyi) · [Recorded running and stopping](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pimlnr2n)
 
+Continuing the direct teacher from 24k to 30k and 36k gave 387, 380 and 404 completions on the same 612 validation cases. Walking went from 46 to 41 to 41 out of 96. At 40 ms delay it went from 16 to 9 to 12 out of 32. Both later checkpoints missed the walking criterion for distillation. The 36k teacher completed 6/6 trials at a planner command of 0.8 m/s and 0/6 at 2.2 m/s. [30k evaluation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/9qkbyn2y) · [36k evaluation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/qn39bsad)
+
+To test the effect of delay exposure, restart from the same 24k teacher and draw 0, 20 and 40 ms with equal probability at each episode reset. The original profile uses probabilities of 50%, 30% and 20%. Equal reset probabilities can yield different frame counts when episode lengths differ. The uniform profile records the actual control frames in each checkpoint under `delay_frame_counts`, ordered by increasing delay, and logs them to W&B every 100 updates.
+
+```bash
+python -m pm01.extend_teacher --work "$WORK" --from-continuation "$EXT_24K" \
+  --out "$EXT_UNIFORM" --updates 36000 --keep-every 6000 --delay-profile uniform
+```
+
 ## Control the simulated PM01
 
 To compare a SONIC student with its direct teacher on a planner command, pass the same planner, starting CSV, seed and command to `pm01.sim` for both. Use `--direct-teacher --policy "$EXT_24K/last.pt"` for the teacher. At 0.8 m/s the teacher also completed 6/6 trials. At 2.2 m/s it completed 0/6 and reached a tracking limit after 3.20–3.80 s. The teacher exceeded its base-position limit in four of the fast trials and its foot-position limit in two. The student exceeded its foot-position limit in all six. [Direct teacher planner trials](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/fkgulkid)

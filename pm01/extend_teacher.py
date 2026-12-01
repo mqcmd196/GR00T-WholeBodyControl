@@ -32,6 +32,7 @@ def extend(args):
     )
     parent = work / "teacher"
     expected_step = recipe["updates"]["teacher"]
+    parent_delay = "original"
     if args.from_continuation:
         origin = digest(parent / "last.pt")
         parent = args.from_continuation
@@ -44,6 +45,7 @@ def extend(args):
             raise ValueError("The completed continuation belongs to different teacher inputs")
         spec["root_teacher"] = origin
         expected_step = previous["target"]
+        parent_delay = previous.get("delay_profile", "original")
     source = parent / "last.pt"
     receipt = read(parent / "complete.json")
     source_step = receipt["updates"]
@@ -56,6 +58,8 @@ def extend(args):
     if args.updates <= source_step:
         raise ValueError("--updates must exceed the completed teacher's cumulative update count")
     spec.update(parent=parent_digest, parent_updates=source_step, target=args.updates, keep_every=args.keep_every)
+    if (args.delay_profile or parent_delay) == "uniform":
+        spec["delay_profile"] = "uniform"
     plan = out / "continuation.json"
     if plan.exists():
         record = read(plan)
@@ -123,6 +127,10 @@ def main():
     parser.add_argument("--work", required=True, type=Path, help="Completed original recipe")
     parser.add_argument("--out", required=True, type=Path, help="Separate directory for the continued teacher")
     parser.add_argument("--from-continuation", type=Path, help="Resume the final checkpoint of a completed continuation")
+    parser.add_argument(
+        "--delay-profile", choices=("original", "uniform"),
+        help="Episode probabilities for 0, 20 and 40 ms: 50/30/20%% or equal thirds (default: inherit)",
+    )
     parser.add_argument("--updates", required=True, type=int, help="Cumulative teacher update target")
     parser.add_argument("--save-every", type=int, default=100)
     parser.add_argument("--keep-every", type=int, default=0, help="Retain a numbered checkpoint at this interval")

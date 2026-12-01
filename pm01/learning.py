@@ -17,7 +17,7 @@ def save(path, payload):
     tmp.replace(path)
 
 
-def setup_env(env, seed):
+def setup_env(env, seed, *, uniform_delay=False):
     robot = env.env.scene["robot"]
     if (
         abs(env.env.step_dt - 0.02) > 1e-8
@@ -55,7 +55,7 @@ def setup_env(env, seed):
         verified=True,
     )
     write(Path(os.environ["PM01_STAGE_DIR"]) / "drive_profiles.json", records)
-    delay = TargetDelay(robot.data.joint_pos, seed)
+    delay = TargetDelay(robot.data.joint_pos, seed, uniform=uniform_delay)
     delay.install(env)
     lib = env.motion_command.motion_lib
     lib.load_all_motions()
@@ -70,6 +70,7 @@ def setup_env(env, seed):
     weights /= weights.sum()
     lib._sampling_batch_prob = weights
     lib._sampling_prob[lib._curr_motion_ids] = weights
+    return delay
 
 
 class Trainer(TRLAuxLossPPOTrainer):
@@ -90,7 +91,11 @@ class Trainer(TRLAuxLossPPOTrainer):
 class StageCallback(TrainerCallback):
     def on_train_begin(self, args, state, control, **kw):
         self.out = Path(os.environ["PM01_STAGE_DIR"])
-        setup_env(kw["env"], args.seed)
+        plan = self.out / "continuation.json"
+        inputs = read(plan)["inputs"] if os.environ["PM01_STAGE"] == "teacher" and plan.is_file() else {}
+        self.delay = setup_env(
+            kw["env"], args.seed, uniform_delay=inputs.get("delay_profile") == "uniform"
+        )
         import wandb
 
         self.run = wandb.init(
@@ -111,20 +116,22 @@ class StageCallback(TrainerCallback):
             kw["optimizer"].load_state_dict(p["optimizer"])
             kw["lr_scheduler"].load_state_dict(p["scheduler"])
             self.offset = p["updates"]
+            if self.delay.frame_counts is not None and self.offset > inputs["parent_updates"]:
+                self.delay.frame_counts.copy_(p["delay_frame_counts"])
         else:
             self.persist(0, kw, "initial.pt")
 
     def persist(self, step, kw, name):
-        save(
-            self.out / name,
-            dict(
-                policy=kw["model"].policy.state_dict(),
-                critic=kw["model"].value_model.state_dict(),
-                optimizer=kw["optimizer"].state_dict(),
-                scheduler=kw["lr_scheduler"].state_dict(),
-                updates=step,
-            ),
+        checkpoint = dict(
+            policy=kw["model"].policy.state_dict(),
+            critic=kw["model"].value_model.state_dict(),
+            optimizer=kw["optimizer"].state_dict(),
+            scheduler=kw["lr_scheduler"].state_dict(),
+            updates=step,
         )
+        if self.delay.frame_counts is not None:
+            checkpoint["delay_frame_counts"] = self.delay.frame_counts.cpu()
+        save(self.out / name, checkpoint)
 
     def on_step_end(self, args, state, control, **kw):
         step = self.offset + state.global_step
@@ -142,7 +149,12 @@ class StageCallback(TrainerCallback):
 
     def on_log(self, args, state, control, logs=None, **kw):
         if logs and hasattr(self, "run"):
-            self.run.log(dict(update=self.offset + state.global_step, **logs))
+            step = self.offset + state.global_step
+            metrics = dict(update=step, **logs)
+            if self.delay.frame_counts is not None and step % 100 == 0:
+                for delay_ms, count in zip((0, 20, 40), self.delay.frame_counts.tolist()):
+                    metrics[f"teacher/frames_{delay_ms}ms"] = count
+            self.run.log(metrics)
 
     def on_train_end(self, args, state, control, **kw):
         if self.finished:

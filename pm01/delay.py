@@ -4,24 +4,30 @@ import torch
 class TargetDelay:
     """Two stored commands per environment; resets affect only that environment."""
 
-    def __init__(self, q, seed):
+    def __init__(self, q, seed, *, uniform=False):
         self.old = q.clone()
         self.older = q.clone()
         self.uninitialized = torch.ones_like(q[:, :1], dtype=torch.bool)
         self.ticks = torch.zeros_like(q[:, :1], dtype=torch.long)
         self.rng = torch.Generator(device=q.device).manual_seed(seed)
         self.mode = None
+        self.thresholds = (1 / 3, 2 / 3) if uniform else (0.5, 0.8)
+        self.frame_counts = torch.zeros(3, device=q.device, dtype=torch.long) if uniform else None
+        self.delay_bins = torch.arange(3, device=q.device) if uniform else None
 
     def reset(self, env_ids=None):
         ids = slice(None) if env_ids is None else env_ids
         self.uninitialized[ids] = True
         if self.mode is None:
             draws = torch.rand(self.ticks[ids].shape, device=self.ticks.device, generator=self.rng)
-            self.ticks[ids] = (draws >= 0.5).long() + (draws >= 0.8).long()
+            first, second = self.thresholds
+            self.ticks[ids] = (draws >= first).long() + (draws >= second).long()
         else:
             self.ticks[ids] = self.mode
 
     def apply(self, target, measured):
+        if self.frame_counts is not None:
+            self.frame_counts.add_((self.ticks == self.delay_bins).sum(dim=0))
         old = torch.where(self.uninitialized, measured, self.old)
         older = torch.where(self.uninitialized, measured, self.older)
         delayed = torch.where(self.ticks == 0, target, torch.where(self.ticks == 1, old, older))
