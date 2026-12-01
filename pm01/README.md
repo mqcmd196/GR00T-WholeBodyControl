@@ -91,6 +91,8 @@ For a 0.8 m/s planner command, the 24k teacher's student completed all six SDK t
 
 ## Control the simulated PM01
 
+To compare a SONIC student with its direct teacher on a planner command, pass the same planner, starting CSV, seed and command to `pm01.sim` for both. Use `--direct-teacher --policy "$EXT_24K/last.pt"` for the teacher. At 0.8 m/s the teacher also completed 6/6 trials. At 2.2 m/s it completed 0/6 and reached a tracking limit after 3.20–3.80 s. The teacher exceeded its base-position limit in four of the fast trials and its foot-position limit in two. The student exceeded its foot-position limit in all six. [Direct teacher planner trials](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/fkgulkid)
+
 Set `WORK` to your own completed run. Select the eager checkpoint for the simulator tools. If you used an external SDK cache, set `PM01_SDK` to the same directory.
 
 ```bash

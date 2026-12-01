@@ -13,12 +13,13 @@ def run(args):
     from pm01.bones_retarget import G1_XML, Retargeter, load_csv
     from pm01.evaluate import SDKWalk, build_references, settings, simulate
     from pm01.modalities import ModeController, Replay, human_recording, load_actor, vr_from_g1
-    from pm01.paths import DATA, SDK, write
+    from pm01.paths import DATA, SDK, digest, write
     from omegaconf import OmegaConf
     import mujoco
 
     torch.set_num_threads(args.threads)
-    actor = load_actor(args.policy)
+    direct_teacher = getattr(args, "direct_teacher", False)
+    actor = load_actor(args.policy, student=not direct_teacher)
     cfg = settings()
     sdk = SDKWalk(cfg)
     g = mujoco.MjModel.from_xml_path(str(G1_XML))
@@ -64,8 +65,6 @@ def run(args):
         control = ModeController(actor, args.mode)
         if args.adapter:
             weights = torch.load(args.adapter, map_location="cpu", weights_only=True)
-            from pm01.paths import digest
-
             if weights["mode"] != args.mode or weights["controller"] != digest(args.policy):
                 raise ValueError("Mode adapter belongs to a different policy or modality")
             control.load_adapter(weights)
@@ -97,7 +96,14 @@ def run(args):
                     ),
                 )
             cases.append(dict(delay_ms=delay, damping=damping, **result))
-    report = dict(mode=args.mode, clip=key, cases=cases, geometry=quality)
+    report = dict(
+        mode=args.mode,
+        clip=key,
+        cases=cases,
+        geometry=quality,
+        controller="Direct-reference teacher" if direct_teacher else "SONIC",
+        policy_sha256=digest(args.policy),
+    )
     if args.mode == "planner":
         report.update(
             commands=commands,
@@ -118,6 +124,10 @@ def main():
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--sdk", type=Path)
     p.add_argument("--policy", type=Path, required=True)
+    p.add_argument(
+        "--direct-teacher", action="store_true",
+        help="Evaluate a direct-reference teacher in robot or planner mode",
+    )
     p.add_argument("--mode", choices=["robot", "smpl", "vr", "planner"], required=True)
     p.add_argument("--key")
     p.add_argument("--library", type=Path)
@@ -137,6 +147,8 @@ def main():
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
+    if args.direct_teacher and args.mode not in ("robot", "planner"):
+        p.error("--direct-teacher requires --mode robot or planner")
     os.environ["PM01_WORK"] = str(args.work.resolve())
     if args.sdk:
         os.environ["PM01_SDK"] = str(args.sdk.resolve())
