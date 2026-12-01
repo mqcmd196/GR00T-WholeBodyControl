@@ -79,6 +79,16 @@ python -m pm01.distill_from_teacher --work "$WORK" --teacher "$EXT_24K/update-24
 python -m pm01.teacher_validation --work "$WORK" --student-checkpoint "$STUDENT_OUT/last.pt" --out "$STUDENT_OUT/sdk.json" --workers 4
 ```
 
+With the 24,000-update teacher, SONIC completed 376/612 validation trials at the same 1,200 student updates. Mean tracking time rose from 7.10 to 7.72 s. Of the identical trials, the new student gained 71 completions and lost 14. The 24,000-update teacher completed 387 trials and the established simulation controller completed 439. [SDK evaluation and paired results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/9fn6skyi)
+
+| SDK validation group | Student from 12k teacher | Student from 24k teacher | 24k teacher | Established controller |
+| --- | ---: | ---: | ---: | ---: |
+| BONES new subjects (432 trials) | 287 | 316 | 319 | 362 |
+| LAFAN walking (96 trials) | 22 | 44 | 46 | 59 |
+| Other LAFAN motions (84 trials) | 10 | 16 | 22 | 18 |
+
+For a 0.8 m/s planner command, the 24k teacher's student completed all six SDK trials across two damping settings and 0, 20 and 40 ms of delay. Median forward speed over seconds 3–9 ranged from 0.65 to 0.72 m/s. At a 2.2 m/s command, tracking ended after 2.12–3.86 s in all six trials. Separately, on 14 training motions containing a measured run and stop, it completed 12/84 trials and held the stop in two. None met the running-speed criterion. [Planner trials](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/9fn6skyi) · [Recorded running and stopping](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pimlnr2n)
+
 ## Control the simulated PM01
 
 Set `WORK` to your own completed run. Select the eager checkpoint for the simulator tools. If you used an external SDK cache, set `PM01_SDK` to the same directory.
