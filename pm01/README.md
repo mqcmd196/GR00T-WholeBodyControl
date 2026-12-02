@@ -127,6 +127,23 @@ python -m pm01.extend_teacher --work "$WORK" --from-continuation "$EXT_24K" \
   --walk-windows "$EXTRA_WALKS" --out "$EXT_WIDE_WALKS" --updates 36000 --keep-every 6000
 ```
 
+At 30k and 36k updates, the expanded teacher completed 389 and 397 of 612 validation trials. At 36k it finished 42/96 held-out walking trials, including 13/32 at 40 ms. The 24k parent finished 46 and 16 respectively. On the added training windows, completions rose from 207/660 to 287 at 30k and 320 at 36k. The 36k control trained on the original corpus completed 263/660 on those same windows. All 55 were sampled in the expanded run, for a total of 39,073,038 control frames. The parent remains the source for distillation. [Matched evaluations and training exposure](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-window-audit-424048)
+
+To locate a walking failure, restart each two-second interval from its reference pose and velocity in the SDK. The continuous rollout supplies the original first-failure time. Each restart keeps the later reference frames available to the policy. The first interval must reproduce the original rollout up to its first failure or the end of the interval. The full 24k teacher had 26 training cases whose first failure came after two seconds. Eight of those intervals completed from the reset state. On validation, all 26 failures from reference starts occurred within two seconds. These measurements cover reference starts with two damping profiles and three delays. [Walking intervals](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/653l9zqm)
+
+```bash
+python -m pm01.walk_phase_probe --work "$WORK" --checkpoint "$EXT_24K/last.pt" \
+  --train-baseline "$WALK_SCORES" --validation-baseline "$EXT_24K/sdk-24000.json" \
+  --out "$DIAG/intervals.json" --workers 2
+python -m pm01.walk_source_pose --work "$WORK" --out "$DIAG/pelvis.json"
+python -m pm01.walk_seed_trial --work "$WORK" --checkpoint "$EXT_24K/last.pt" \
+  --source-audit "$DIAG/pelvis.json" --training-sdk "$WALK_SCORES" --out "$DIAG/seed-pilot"
+```
+
+The source-pose audit compares each raw BVH pelvis rotation with the converted robot rotation at the corresponding time, using the calibrated axes from the IK configuration. On the validation recording `walk2_subject4_rep2`, median intended and converted tilt during the first two seconds was 7.5° and 42.6°. On `walk3_subject4_rep2` the source itself called for 102.2° of tilt. The seed trial places the initial IK pose at the source pelvis XY position and yaw before solving the original constrained motion. It writes candidate clips separately, checks their geometry, and runs the frozen teacher on the accepted training clips. [Source-pose comparisons](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/z4fi1gqr)
+
+The initial XY/yaw change produced the same 29/48 completions on the four high-error training clips and 36/48 on the four low-error controls. A second trial used `--intervention pelvis` in a separate output directory. It kept the original initialization and increased the final IK pelvis rotation cost from 5 to 50. All eight clips passed the geometric checks. Median pelvic rotation error on the four high-error clips improved by 28.4°, but the frozen teacher completed 0/48 trials on the corrected references. On the four controls it completed 17/48. The 612-case benchmark still uses the original references. [Initialization trial](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/jytpq4zk) · [Final IK objective trial](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pgaj13fg)
+
 ## Control the simulated PM01
 
 The student distilled from the 24k teacher was evaluated with the same input-encoder training budget, validation clips, three command delays and two drive settings as the first full-corpus student. These counts are completed SDK trials. Two of the 64 validation clips lack paired SMPL recordings. [Input-mode comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/sqzhjxk1)

@@ -95,14 +95,30 @@ def solve_frames(driver, frames, warmup):
     return np.asarray(result)
 
 
-def lafan_clip(record):
+def lafan_clip(record, *, align_walk_start=False, prioritize_pelvis=False):
     from general_motion_retargeting.utils.lafan1 import load_bvh_file
 
     frames, height = load_bvh_file(str(DATA / "raw" / record["source"]))
     first = int(record["start_frame"])
     legacy = not any(tag in record["key"] for tag in ("_rep", "_floor50_", "_extra", "_scale"))
     g = lafan_driver(height, True, "_floor50_" in record["key"])
+    if prioritize_pelvis:
+        # A one-radian base rotation moves a point 0.5 m away by about half a metre.
+        # Express that displacement with the same position cost as the ankles in the final solve.
+        ankle_cost = g.ik_match_table2["LINK_ANKLE_ROLL_L"][1]
+        g.human_body_to_task2[g.human_root_name].set_orientation_cost(0.5 * ankle_cost)
     initial = np.load(DATA / "initial.npy")
+    if align_walk_start:
+        # Translate and yaw the nominal seed on the ground plane; preserve its contact posture.
+        first_target = frames[0] if legacy else frames[first - 30]
+        g.update_targets(dict(first_target))
+        target_pos, target_quat = g.scaled_human_data[g.human_root_name]
+        initial[:2] = target_pos[:2]
+        seed_rotation = Rotation.from_quat(initial[3:7], scalar_first=True)
+        target_rotation = Rotation.from_quat(target_quat, scalar_first=True)
+        seed_x, target_x = (r.apply([1, 0, 0]) for r in (seed_rotation, target_rotation))
+        yaw_delta = np.arctan2(target_x[1], target_x[0]) - np.arctan2(seed_x[1], seed_x[0])
+        initial[3:7] = (Rotation.from_rotvec([0, 0, yaw_delta]) * seed_rotation).as_quat(scalar_first=True)
     g.configuration.update(initial)
     if legacy:
         q = solve_frames(g, frames[: first + 300], first)
