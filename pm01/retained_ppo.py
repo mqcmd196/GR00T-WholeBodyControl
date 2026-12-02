@@ -1,0 +1,113 @@
+"""Fine-tune the two output layers of SONIC while retaining parent actions on old motions."""
+
+import copy
+import os
+
+import torch
+
+from pm01.learning import StageCallback, Trainer
+from pm01.paths import WORK, read, write
+from pm01.walk_sampling import install_counts
+
+
+class RetainedTrainer(Trainer):
+    def create_optimizer(self):
+        if self.optimizer is not None:
+            return super().create_optimizer()
+        self.spec = read(WORK / "daily.json")
+        initial = torch.load(WORK / "distill/last.pt", weights_only=True, map_location="cpu", mmap=True)
+        self.model.value_model.load_state_dict(initial["critic"], strict=True)
+        self.model.policy.requires_grad_(False)
+        decoder = self.model.policy.actor_module.decoders["g1_dyn"].module
+        for layer in (decoder[-3], decoder[-1]):
+            if not isinstance(layer, torch.nn.Linear):
+                raise ValueError("Unexpected SONIC output layers")
+            layer.requires_grad_(True)
+        # The base trainer restores the supplied SONIC actor before optimizer construction.
+        optimizer = super().create_optimizer()
+        self.parent = copy.deepcopy(self.model.policy).eval().requires_grad_(False)
+        self.existing = None
+        self.new_keys = set(self.spec["new_activities"])
+        return optimizer
+
+    def _rollout_step(self, model, obs_dict):
+        self.original_frames = []
+        return super()._rollout_step(model, obs_dict)
+
+    def policy_step(self, policy_model, obs_dict, cur_dones=None):
+        command = self.env.motion_command
+        if self.existing is None:
+            names = command.motion_lib.curr_motion_keys
+            if not self.new_keys.issubset(names):
+                raise ValueError("New training recordings missing in motion sampler")
+            self.existing = torch.tensor(
+                [key not in self.new_keys for key in names], device=command.motion_ids.device
+            )
+        self.original_frames.append(self.existing[command.motion_ids])
+        return super().policy_step(policy_model, obs_dict, cur_dones)
+
+    @torch.no_grad()
+    def _get_rollout_data(self, obs_keys):
+        data = super()._get_rollout_data(obs_keys)
+        old = torch.stack(self.original_frames, dim=1)
+        if old.shape != data["padding_mask"].shape:
+            raise ValueError("Motion identity does not align with the PPO rollout")
+        self.parent.to(old.device)
+        obs = data["all_obs_dict"]
+        labels = []
+        for start in range(0, len(old), 128):
+            chunk = {k: obs[k][start : start + 128] for k in ("tokenizer", "actor_obs")}
+            labels.append(self.parent(chunk))
+        data["parent_actions"] = torch.cat(labels)
+        data["original_frames"] = old
+        self.loss_sum = torch.zeros((), device=old.device)
+        self.batches = 0
+        return data
+
+    def _get_mb_rollout_data(self, rollout_data, micro_batch_inds):
+        mb = super()._get_mb_rollout_data(rollout_data, micro_batch_inds)
+        for name in ("parent_actions", "original_frames"):
+            mb[name] = rollout_data[name][micro_batch_inds]
+        return mb
+
+    def _compute_loss(self, forward_results, mb_rollout_data):
+        results = super()._compute_loss(forward_results, mb_rollout_data)
+        policy = forward_results["policy_results"]
+        mask = mb_rollout_data["original_frames"] & ~mb_rollout_data["mb_padding_mask"]
+        err = (policy["action_mean"] - mb_rollout_data["parent_actions"]) / policy["action_std"].detach()
+        if err.shape[:-1] != mask.shape:
+            raise ValueError("Parent labels do not match policy output")
+        loss = err.square().mean(dim=-1).masked_fill(~mask, 0).sum() / mask.sum().clamp_min(1)
+        results["loss"] = results["loss"] + self.spec["retention_weight"] * loss
+        self.loss_sum += loss.detach()
+        self.batches += 1
+        return results
+
+    def append_to_log_dict(self, log_dict):
+        super().append_to_log_dict(log_dict)
+        log_dict["daily/parent_action_mse_normalized"] = (self.loss_sum / self.batches).item()
+
+
+class ActivityCallback(StageCallback):
+    def on_train_begin(self, args, state, control, **kw):
+        super().on_train_begin(args, state, control, **kw)
+        keys = read(WORK / "daily.json")["new_activities"]
+        self.counts = install_counts(kw["env"], keys)
+        self.keys = sorted(keys)
+        previous = self.out / f"activity-{self.offset}.json"
+        if self.offset:
+            saved = read(previous)
+            if saved["keys"] != self.keys:
+                raise ValueError("Training motion list changed during resume")
+            self.counts.copy_(self.counts.new_tensor(saved["counts"]))
+
+    def on_step_end(self, args, state, control, **kw):
+        step = self.offset + state.global_step
+        if step == 1 or step % int(os.environ["PM01_SAVE_EVERY"]) == 0:
+            totals = self.counts.tolist()
+            write(
+                self.out / f"activity-{step}.json",
+                dict(keys=self.keys, counts=totals, columns="baseline pool, followed by sorted keys"),
+            )
+            self.run.log(dict(update=step, new_draws=sum(totals[0][1:]), new_frames=sum(totals[1][1:])))
+        return super().on_step_end(args, state, control, **kw)

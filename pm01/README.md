@@ -31,6 +31,19 @@ python -m pm01 --work /scratch/pm01-smoke --profile smoke --features all \
 - **Isaac physics** assigns alternating environments to the nominal or SDK-clamped drive damping profile and uses SDK passive joint viscosity in half. The initialization reads the values back from PhysX.
 - **Evaluation** uses held-out subjects, 0/20/40 ms command delays and two damping configurations. The per-clip results include completion, survival and first failure. Check `evaluation/complete.json`, `evaluation/results.json`, the robot-reference TorchScript export `evaluation/pm01.pt`, and `modes/complete.json`. W&B links and hashes are in the stage receipts. Independent test data are reserved for final assessment.
 
+### Additional everyday activities
+
+A prepared Isaac workspace and a SONIC checkpoint with compatible actor and critic weights can start a separate decoder fine-tuning run. The training index adds BONES recordings of turning, expressive motion, obstacle navigation, exercise, reaching and kneeling. The converter checks each recording at 50 Hz and records rejected sources. PPO updates the last two decoder layers. On original training motions it also matches the frozen parent’s actions. The robot-reference inference interface is the standard SONIC actor.
+
+```bash
+python -m pm01.daily_finetune --source-work "$WORK" --work "$DAILY" --bones /datasets/bones \
+  --checkpoint "$WORK/finetune/last.pt"
+python -m pm01.teacher_validation --work "$WORK" --student-checkpoint "$DAILY/finetune/last.pt" \
+  --out "$DAILY/sdk.json" --workers 4
+```
+
+Use `--prepare-only` to build and check the training library on CPU. Supply the same SDK and description paths as the parent run. The output records motion hashes, sampling counts, updated weights and the W&B run. The standard validation panel uses the original subjects and physical thresholds.
+
 ### Measured full-corpus run
 
 A fresh run from public G1 weights and original recordings finished retargeting, teacher training, SONIC distillation, PPO, controller export and input-mode evaluation in 5 h 48 min 45 s on one GB200. It used 6,024 training clips, 86 validation clips, 1,024 environments and a shortened schedule of 4,000 / 1,200 / 600 updates. Two standing-start training clips were missing in this run. The current motion index includes both source recordings. The standard 48,000 / 8,000 / 6,000 schedule has a different compute budget.
