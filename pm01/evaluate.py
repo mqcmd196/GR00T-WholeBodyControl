@@ -342,7 +342,19 @@ def with_standing_start(sim, ref, body_names):
     return values
 
 
-def simulate(sdk, cfg, actor, ref, ticks, *, steps=None, record_root=False):
+def simulate(
+    sdk,
+    cfg,
+    actor,
+    ref,
+    ticks,
+    *,
+    steps=None,
+    record_root=False,
+    record_flight=False,
+    flight_start=150,
+    record_arms=False
+):
     terms = cfg.manager_env.terminations
     assert (
         terms.anchor_pos.params.threshold_adaptive and terms.ee_body_pos.params.threshold_adaptive
@@ -355,6 +367,8 @@ def simulate(sdk, cfg, actor, ref, ticks, *, steps=None, record_root=False):
     ema = float(ref["root_pos_w"][0, 2])
     speeds = []
     failure = None
+    flight = []
+    arm_errors = []
     floor = sdk.m.geom("floor").id
     for t, z in enumerate(ref["root_pos_w"][:steps, 2]):
         ema = 0.9 * ema + 0.1 * float(z)
@@ -370,6 +384,21 @@ def simulate(sdk, cfg, actor, ref, ticks, *, steps=None, record_root=False):
         if record_root:
             root_xy.append(data.qpos[:2].copy())
         speeds.append(data.qvel[:2].copy())
+        if record_flight and flight_start <= t < flight_start + 300:
+            flight.append(
+                not any(c.dist <= 0 and floor in (c.geom1, c.geom2) for c in data.contact)
+            )
+        if record_arms:
+            # Compare the two distal arm origins in their respective pelvis heading frames.
+            base_rot = rot(data.xquat[sdk.base]).as_matrix()
+            ref_rot = rot(ref["root_quat_w"][t]).as_matrix()
+            target = ref["body_pos_w"][t, sdk.ee_ref[2:]] - ref["root_pos_w"][t]
+            actual = data.xpos[sdk.ee[2:]] - data.xpos[sdk.base]
+            delta = np.arctan2(base_rot[1, 0], base_rot[0, 0]) - np.arctan2(
+                ref_rot[1, 0], ref_rot[0, 0]
+            )
+            errors = Rotation.from_euler("z", delta).apply(target) - actual
+            arm_errors.append(float(np.mean(np.sum(errors**2, axis=-1))))
         measured = sdk.errors(data, ref, t)
         reasons = []
         for name, error in measured.items():
@@ -398,6 +427,10 @@ def simulate(sdk, cfg, actor, ref, ticks, *, steps=None, record_root=False):
         survival_s=(t + 1) * 0.02,
         first_failure=failure,
     )
+    if record_arms:
+        result["distal_arm_squared_error_m2"] = arm_errors
+    if record_flight:
+        result["flight_fraction_3_9s"] = float(np.mean(flight)) if len(flight) == 300 else None
     if record_root:
         result["root_xy_m"] = np.asarray(root_xy).tolist()
     return result

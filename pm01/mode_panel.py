@@ -97,6 +97,12 @@ def run(a):
                 raise ValueError("Headset adapter does not match the robot controller")
             controller.load_adapter(checkpoint)
             controllers[name] = controller.eval()
+    tracker_fit = None
+    if getattr(a, "tracker_reference", None):
+        from pm01.headset_reference import ReferenceReplay, load, tracker_recording
+
+        tracker_fit = load(a.tracker_reference)
+        controllers["headset_reference"] = robot
     clipdict = {r["key"]: data[r["key"]] for r in rows}
     with tempfile.TemporaryDirectory() as tmp:
         refs = build_references(cfg, Path(tmp), clipdict)
@@ -160,7 +166,10 @@ def run(a):
             for name, ctl in controllers.items():
                 if name.startswith("smpl") and "smpl" not in packets:
                     continue
-                if name == "robot":
+                if name == "headset_reference":
+                    xyz, rotations = tracker_recording(q, g)
+                    agent = ReferenceReplay(robot, tracker_fit, xyz, rotations)
+                elif name == "robot":
                     agent = ctl
                 elif a.smpl_stream_only and name != "smpl_aligned":
                     agent = Replay(ctl, "smpl_stream", packets[name])
@@ -171,7 +180,14 @@ def run(a):
                     sdk.kd = kd
                     for delay in (0, 20, 40):
                         with torch.inference_mode():
-                            result = simulate(sdk, cfg, agent, refs[key], delay // 20)
+                            result = simulate(
+                                sdk,
+                                cfg,
+                                agent,
+                                refs[key],
+                                delay // 20,
+                                record_arms=bool(tracker_fit),
+                            )
                         result.pop("velocity_xy_m_s")
                         cases.append(
                             dict(
@@ -218,19 +234,34 @@ def run(a):
                     ]
                     if path
                 },
+                tracker_reference_sha256=digest(a.tracker_reference) if tracker_fit else None,
+                tracker_reference_buffer_ms=180 if tracker_fit else None,
                 virtual_vr=True,
                 vr_lower_body={
                     "vr_aligned": "source G1 leg reference",
                     "vr_headset": "planner output from three points",
                     "headset": "only three measured points and past history",
-                    **({
-                        "vr_tracked_upper": "three-point calibration with source G1 leg reference",
-                        "vr_planned_legs": "source upper body and root with planner leg targets",
-                    } if component_probe else {}),
-                    **({"vr_fitted_legs": "leg angles and speeds fitted from causal head and hand history"}
-                       if leg_fit_path else {}),
+                    **(
+                        {
+                            "vr_tracked_upper": "three-point calibration with source G1 leg reference",
+                            "vr_planned_legs": "source upper body and root with planner leg targets",
+                        }
+                        if component_probe
+                        else {}
+                    ),
+                    **(
+                        {
+                            "vr_fitted_legs": "leg angles and speeds fitted from causal head and hand history"
+                        }
+                        if leg_fit_path
+                        else {}
+                    ),
                 },
-                **({"vr_adapter_sha256": digest(a.vr_adapter)} if component_probe or leg_fit_path else {}),
+                **(
+                    {"vr_adapter_sha256": digest(a.vr_adapter)}
+                    if component_probe or leg_fit_path
+                    else {}
+                ),
                 **({"leg_fit_sha256": digest(leg_fit_path)} if leg_fit_path else {}),
                 wandb_url=run.url,
             ),
@@ -259,6 +290,11 @@ def main():
     p.add_argument("--sdk", type=Path)
     p.add_argument("--tracker-adapter", type=Path)
     p.add_argument("--tracker-only", action="store_true")
+    p.add_argument(
+        "--tracker-reference",
+        type=Path,
+        help="Compare a buffered three-point to robot reference estimator",
+    )
     p.add_argument(
         "--smpl-stream-only",
         action="store_true",

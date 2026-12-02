@@ -24,7 +24,13 @@ def play(args, output, lines=None):
     stand = OfficialStand(cfg, stand_pose(sdk.names))
     ref = standing_reference(sdk)
     d = stand.init(ref)
-    actor = ModeController(load_actor(args.policy), args.mode).eval()
+    robot = load_actor(args.policy)
+    tracker_fit = None
+    if getattr(args, "tracker_reference", None):
+        from pm01.headset_reference import buffered_packets as buffer_trackers, load
+
+        tracker_fit = load(args.tracker_reference)
+    actor = None if tracker_fit is not None else ModeController(robot, args.mode).eval()
     if args.adapter:
         ck = torch.load(args.adapter, map_location="cpu", weights_only=True)
         if ck["mode"] != args.mode or ck["controller"] != digest(args.policy):
@@ -86,6 +92,8 @@ def play(args, output, lines=None):
             from pm01.smpl_stream import buffered_packets
 
             packets = buffered_packets(packets)
+        if tracker_fit is not None:
+            packets = buffer_trackers(packets, args.tracker_scale)
         for packet in packets:
             if args.realtime:
                 if start_time is None:
@@ -98,7 +106,9 @@ def play(args, output, lines=None):
                 raise ValueError("Missing or out-of-order 50 Hz input frame")
             seq = packet["frame"]
             base = d.xquat[sdk.base].copy()
-            if args.mode == "headset":
+            if tracker_fit is not None:
+                x = packet["tracker_features"]
+            elif args.mode == "headset":
                 x = tracked.packet(packet["openxr_position"], packet["openxr_xyzw"])
             elif args.mode == "vr":
                 if "openxr_position" in packet:
@@ -154,12 +164,14 @@ def play(args, output, lines=None):
                 ref, index = locomotion.next(seq, command, d.qpos[:2])
             obs = sdk.observations(d, ref, index, previous, history)
             with torch.inference_mode():
-                previous = (
-                    actor(torch.from_numpy(x)[None], obs["actor_obs"])
-                    .numpy()
-                    .reshape(24)
-                    .clip(-20, 20)
-                )
+                tensor = torch.from_numpy(x)[None]
+                if tracker_fit is None:
+                    output_action = actor(tensor, obs["actor_obs"])
+                else:
+                    output_action = tracker_fit.command(
+                        tracker_fit(tensor), packet["tracker_yaw"], base, obs["actor_obs"], robot
+                    )
+                previous = output_action.numpy().reshape(24).clip(-20, 20)
                 if locomotion:
                     # The reference controller handles balance and travel. The tracker supplies arms and neck.
                     planned = actor.actor(obs).numpy().reshape(24).clip(-20, 20)
@@ -188,11 +200,15 @@ def play(args, output, lines=None):
                 json.dumps(
                     dict(
                         frame=seq,
-                        **({"latest_input_frame": packet["latest_input_frame"]} if buffered_smpl else {}),
+                        **(
+                            {"latest_input_frame": packet["latest_input_frame"]}
+                            if buffered_smpl or tracker_fit is not None
+                            else {}
+                        ),
                         sim_time_s=d.time,
-                        wall_time_s=(time.perf_counter() - start_time)
-                        if start_time is not None
-                        else None,
+                        wall_time_s=(
+                            (time.perf_counter() - start_time) if start_time is not None else None
+                        ),
                         processing_ms=1000 * (time.perf_counter() - started),
                         root_xyz=d.qpos[:3].tolist(),
                         q=d.qpos[sdk.q].tolist(),
@@ -231,6 +247,11 @@ def main():
         help="Build the 10-frame horizon from single poses; buffered adds 180 ms at 50 Hz",
     )
     p.add_argument("--adapter", type=Path)
+    p.add_argument(
+        "--tracker-reference",
+        type=Path,
+        help="Infer robot references from three trackers with a 180 ms buffer",
+    )
     p.add_argument("--viewer", action="store_true", help="Show the live simulated PM01 in MuJoCo")
     p.add_argument(
         "--hands",
@@ -242,12 +263,18 @@ def main():
     p.add_argument("--planner", type=Path, help="Optional local pinned planner ONNX")
     p.add_argument("--delay-ms", type=int, choices=[0, 20, 40], default=0)
     a = p.parse_args()
+    if a.tracker_reference and (
+        a.mode != "headset" or a.legs != "neutral" or a.adapter or a.hands != "learned"
+    ):
+        p.error(
+            "--tracker-reference requires standalone headset input with learned hands and no separate adapter"
+        )
     if a.smpl_preview == "buffered" and a.mode != "smpl":
         p.error("--smpl-preview buffered requires --mode smpl")
     if a.hands == "position" and (a.mode != "headset" or a.legs != "planner"):
         p.error("--hands position requires --mode headset --legs planner")
-    if a.mode == "headset" and not a.adapter:
-        p.error("--mode headset requires its trained adapter")
+    if a.mode == "headset" and not (a.adapter or a.tracker_reference):
+        p.error("--mode headset requires --adapter or --tracker-reference")
     if not np.isfinite(a.tracker_scale) or a.tracker_scale <= 0:
         p.error("--tracker-scale must be positive and finite")
     os.environ["PM01_WORK"] = str(a.work.resolve())

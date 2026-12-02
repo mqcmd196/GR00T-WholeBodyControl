@@ -2,6 +2,33 @@
 
 Start from the released G1 weights, original BONES and LAFAN1 recordings, and the official 24-joint EDU model. A single command prepares PM01 references, trains a direct-reference teacher, distills it into SONIC, fine-tunes the decoder with PPO, selects a controller on validation subjects, and exports it. With `--features all` it also fits SMPL, teleop and causal three-tracker input encoders and exercises the released motion planner in the official serial MuJoCo model.
 
+## Running and three-tracker imitation in the serial simulator
+
+The validated motion bundle adds a running reference and a buffered three-point estimator to the daily SONIC controller. Set `PM01_WORK` to a prepared daily bundle containing `controller/last.pt`, the SDK and model assets. Download the reference, its course calibration, and the tracker estimator into that directory or use the files produced by the full training recipe.
+
+```bash
+python - <<'PYTHON'
+import os
+import wandb
+run = wandb.Api().run("obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/pm01-fast-vr-20261202")
+for path in ["references/run-2p2.npz", "references/run-course.json", "modes/headset-reference.pt"]:
+    run.file(path).download(root=os.environ["PM01_WORK"], replace=True)
+PYTHON
+python -m pm01.sim --work "$PM01_WORK" --policy "$PM01_WORK/controller/last.pt" \
+  --mode planner --command 30 2.2 0 0 --run-reference "$PM01_WORK/references/run-2p2.npz" \
+  --official-run-start --repeat-stride --course-calibration "$PM01_WORK/references/run-course.json" \
+  --output "$PM01_WORK/running-30s.json"
+python -m pm01.vr_input --input virtual --seconds 6 | \
+  python -m pm01.live --work "$PM01_WORK" --policy "$PM01_WORK/controller/last.pt" \
+    --mode headset --tracker-reference "$PM01_WORK/modes/headset-reference.pt"
+```
+
+The running command holds the official standing posture for two seconds, performs a one-second handover and runs for the requested duration. A native PM01 gait model generated the reference before playback. SONIC alone supplies the simulated motor commands. The 10-second benchmark passed all 48 combinations of eight perturbed physical starting poses, 0/20/40 ms external latency and two damping profiles. A one-tick minimum transit adds 20 ms at zero external latency. For longer commands the reference repeats a matched steady stride with a six-frame blend. The uncorrected repeated stride accumulated 15–17 m of lateral travel in 30 seconds. A fixed heading correction calibrated on those six nominal-stand training rollouts reduced the maximum lateral deviation to 1.32–1.48 m in 24 further trials from four perturbed standing poses. All 24 completed the 30-second command. Forward speed after acceleration had a median of 2.15–2.19 m/s and a tenth percentile of 2.00–2.07 m/s. The report includes achieved XY displacement and maximum cross-track deviation. This preset supports forward running. Stopping and turning require separate evaluation.
+
+The headset estimator receives left hand, right hand and head poses at 50 Hz. It uses nine subsequent measured packets (180 ms) to infer PM01 joint targets and root motion, then feeds them to the robot-reference encoder. Playback emits the input frame numbers actually consumed. The selected estimator was fitted on 345,600 frames from 3,600 training clips and 224 people. On 16 further validation clips it completed 42/96 physics conditions compared with 26/96 for the causal headset adapter. Mean tracking time rose from 4.58 to 5.50 s. On the frames both controllers tracked, the pelvis-relative distal arm position RMSE fell from 3.84 to 3.51 cm. The operational virtual headset walking and hand-position mode remains available with `--legs planner --hands position --adapter ...`. [Validation, simulator inputs and video](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-fast-vr-20261202)
+
+`python -m pm01 --features all` fits the buffered estimator from the training subjects and scores the selected robot controller on virtual tracker recordings. The speed recipe (`--speed-teacher`) builds the native running reference from the accepted gait teacher and runs the selected SONIC in MuJoCo. The reference and tracker estimator are copied into `--arm-height-output` when present. The combined recipe then calibrates the course on the exported controller and writes `references/run-course.json` after verifying the 30-second command at four other starting poses. Full-scale physical performance depends on the particular trained controller.
+
 ## Environment and data
 
 Use Python 3.11, Git LFS, and the repository's SONIC training environment. Install Isaac Sim and Isaac Lab for the GPU backend. The tested versions were Isaac Sim 5.1, Isaac Lab 2.3.2.post1, PyTorch 2.7, MuJoCo 3.12, Mink 1.4, and ONNX Runtime 1.32. The serial CPU backend uses the same GEAR-SONIC Python models. Follow the [upstream training installation](../README.md#sonic-training).

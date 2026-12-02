@@ -51,6 +51,36 @@ def run(args):
         if args.profile == "smoke":
             opts += ["--clips", "1", "--frames", "16", "--steps", "2"]
         execute("align_modes", opts)
+    reference = root / "headset-reference.pt"
+    receipt = reference.with_suffix(".json")
+    clips, updates = (1, 2) if args.profile == "smoke" else (3600, 14000)
+    source_sha = digest(DATA / "train.pkl")
+    previous = read(receipt) if receipt.is_file() else {}
+    if not (
+        reference.is_file()
+        and previous.get("source_sha256") == source_sha
+        and previous.get("weights_sha256") == digest(reference)
+        and previous.get("steps") == updates
+    ):
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pm01.headset_reference",
+                "--library",
+                str(DATA / "train.pkl"),
+                "--bones",
+                str(args.bones),
+                "--output",
+                str(reference),
+                "--clips",
+                str(clips),
+                "--steps",
+                str(updates),
+                *tracking,
+            ],
+            check=True,
+        )
     execute(
         "mode_panel",
         [
@@ -63,6 +93,8 @@ def run(args):
             "--headset",
             "--tracker-adapter",
             root / "headset.pt",
+            "--tracker-reference",
+            reference,
             *(["--planner", args.planner] if args.planner else []),
             "--vr-adapter",
             root / "vr.pt",
@@ -111,6 +143,7 @@ def run(args):
         root / "complete.json",
         dict(
             controller=digest(policy),
+            tracker_reference=digest(reference),
             validation=digest(root / "validation.json"),
             planner_walk=digest(root / "walk.json"),
             planner_run=digest(root / "run.json"),

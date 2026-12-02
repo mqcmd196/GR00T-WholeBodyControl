@@ -1,0 +1,282 @@
+"""Learn a PM01 reference from buffered head and hand poses on paired training subjects."""
+
+import argparse
+import csv
+from collections import deque
+from pathlib import Path
+
+import joblib
+import numpy as np
+from scipy.spatial.transform import Rotation
+import torch
+from torch import nn
+
+from pm01.headset import HISTORY, TO_ROBOT, measurements
+
+PREVIEW = 9
+OFFSETS = HISTORY + PREVIEW
+
+
+def tracker_recording(q, model):
+    """Extract three world-space sensors. Do not expose source legs or pelvis to the learner."""
+    import mujoco
+
+    data = mujoco.MjData(model)
+    bodies = [
+        model.body(n).id for n in ("left_wrist_yaw_link", "right_wrist_yaw_link", "torso_link")
+    ]
+    offsets = np.array([[0.18, -0.025, 0], [0.18, 0.025, 0], [0, 0, 0.35]])
+    xyz = np.empty((len(q), 3, 3))
+    quat = np.empty((len(q), 3, 4))
+    for i, pose in enumerate(q):
+        data.qpos[:] = pose
+        mujoco.mj_kinematics(model, data)
+        xyz[i] = data.xpos[bodies] + np.einsum(
+            "nij,nj->ni", data.xmat[bodies].reshape(3, 3, 3), offsets
+        )
+        quat[i] = data.xquat[bodies][:, [1, 2, 3, 0]]
+    return xyz, quat
+
+
+def features(xyz, quat):
+    frame, _ = measurements(xyz, quat)
+    return frame[np.clip(np.arange(len(frame))[:, None] + OFFSETS, 0, len(frame) - 1)].reshape(
+        -1, 310
+    )
+
+
+def head_yaw(quat):
+    direction = Rotation.from_quat(quat).apply([1.0, 0.0, 0.0])
+    return np.arctan2(direction[..., 1], direction[..., 0])
+
+
+def buffered_packets(packets, scale=1.0):
+    """Yield frame t after at most nine subsequent packets; repeat the endpoint on EOF."""
+    window = deque(maxlen=int(OFFSETS[-1] - OFFSETS[0] + 1))
+    pending = deque()
+    previous = None
+
+    def take(latest):
+        packet, yaw = pending.popleft()
+        x = np.asarray(window)[OFFSETS - OFFSETS[0]].ravel()
+        return {**packet, "tracker_features": x, "tracker_yaw": yaw, "latest_input_frame": latest}
+
+    for i, packet in enumerate(packets):
+        if packet["frame"] != i:
+            raise ValueError("Expected contiguous 50 Hz tracker packets starting at zero")
+        xyz = TO_ROBOT.apply(packet["openxr_position"]) * scale
+        rot = (TO_ROBOT * Rotation.from_quat(packet["openxr_xyzw"]) * TO_ROBOT.inv()).as_quat()
+        v, previous = measurements(xyz[None], rot[None], previous)
+        if not window:
+            window.extend([v[0]] * (window.maxlen - 1))
+        window.append(v[0])
+        pending.append((packet, head_yaw(rot[2])))
+        if len(pending) > PREVIEW:
+            yield take(i)
+    if pending:
+        for virtual_tick in range(i + 1, i + PREVIEW + 1):
+            window.append(window[-1])
+            if virtual_tick >= PREVIEW:
+                yield take(i)
+
+
+class ReferenceFit(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(310, 512),
+            nn.LayerNorm(512),
+            nn.SiLU(),
+            nn.Linear(512, 512),
+            nn.SiLU(),
+            nn.Linear(512, 630),
+        )
+        for name, size in (("x_mean", 310), ("x_scale", 310), ("y_mean", 630), ("y_scale", 630)):
+            self.register_buffer(
+                name, torch.zeros(size) if name.endswith("mean") else torch.ones(size)
+            )
+
+    def forward(self, x):
+        return (
+            self.net(((x - self.x_mean) / self.x_scale).clamp(-8, 8)) * self.y_scale + self.y_mean
+        )
+
+    @staticmethod
+    def command(prediction, yaw, base, prop, actor):
+        p = prediction.detach().cpu().numpy().reshape(10, 63)
+        # Rotate predicted root axes from tracker heading into the measured robot frame.
+        orient = Rotation.from_quat(base, scalar_first=True).inv() * Rotation.from_euler("z", yaw)
+        cols = p[:, 48:54].reshape(10, 3, 2)
+        rotated = np.einsum("ij,njk->nik", orient.as_matrix(), cols)
+        token = np.concatenate(
+            ([1.0], p[:, :24].ravel(), p[:, 24:48].ravel(), rotated.ravel(), p[:, 54:].ravel())
+        ).astype("f")
+        return actor({"tokenizer": torch.from_numpy(token).reshape(1, 1, 631), "actor_obs": prop})
+
+
+class ReferenceReplay:
+    def __init__(self, actor, model, xyz, rotations):
+        self.actor = actor
+        self.model = model
+        with torch.inference_mode():
+            self.predictions = model(torch.from_numpy(features(xyz, rotations)))
+        self.headings = head_yaw(rotations[:, 2])
+
+    def at(self, obs, ref, t, data, sdk):
+        i = min(t, len(self.headings) - 1)
+        return self.model.command(
+            self.predictions[i],
+            self.headings[i],
+            data.xquat[sdk.base],
+            obs["actor_obs"],
+            self.actor,
+        )
+
+
+def fit(a):
+    import mujoco
+    import wandb
+    from omegaconf import OmegaConf
+    from pm01.bones_retarget import G1_XML, load_csv
+    from pm01.direct_teacher_observations import root_trajectory_features
+    from pm01.paths import ASSETS, CONFIG, digest, read, write
+
+    torch.manual_seed(71)
+    torch.set_num_threads(a.threads)
+    rng = np.random.default_rng(71)
+    cfg = OmegaConf.load(CONFIG / "training.yaml")
+    native = read(ASSETS / "model.json")["joints_mujoco"]
+    order = [native.index(n) for n in cfg.algo.config.actor.backbone.joint_names]
+    lib = joblib.load(a.library, mmap_mode="r")
+    with (CONFIG / "motions.tsv").open() as f:
+        catalog = list(csv.DictReader(f, delimiter="\t"))
+    reserved = {
+        r["subject"] for r in catalog if r["split"] != "train" and r["source"].endswith(".csv")
+    }
+    rows = [
+        r
+        for r in catalog
+        if r["split"] == "train"
+        and r["subject"] not in reserved
+        and r["key"] in lib
+        and r["source"].endswith(".csv")
+    ]
+    if not rows:
+        raise ValueError("No paired training subjects in the reference library")
+    selected = [rows[j] for j in rng.permutation(len(rows))[: a.clips]]
+    g = mujoco.MjModel.from_xml_path(str(G1_XML))
+    names = [g.joint(i).name for i in range(1, g.njnt)]
+    xx, yy = [], []
+    for row in selected:
+        item = lib[row["key"]]
+        q = load_csv(a.bones / row["source"], names)[0]
+        dof = item["dof"][:, order]
+        if abs(len(q) - len(dof)) > 2:
+            raise ValueError("Unpaired motion " + row["key"])
+        xyz, quat = tracker_recording(q, g)
+        n = min(len(q), len(dof))
+        t = rng.choice(n, min(96, n), replace=False)
+        f = np.minimum(t[:, None] + 5 * np.arange(10), len(dof) - 1)
+        orient = Rotation.from_euler("z", -np.repeat(head_yaw(quat[t, 2]), 10))
+        orient = orient * Rotation.from_quat(item["root_rot"][f].reshape(-1, 4), scalar_first=True)
+        root = root_trajectory_features(
+            torch.from_numpy(item["root_trans_offset"][f]), torch.from_numpy(item["root_rot"][f])
+        ).numpy()
+        xx.append(features(xyz, quat)[t])
+        yy.append(
+            np.concatenate(
+                (
+                    dof[f],
+                    np.gradient(dof, 0.02, axis=0)[f],
+                    orient.as_matrix()[:, :, :2].reshape(-1, 10, 6),
+                    root,
+                ),
+                axis=2,
+            )
+            .reshape(-1, 630)
+            .astype("f")
+        )
+    x, y = [torch.from_numpy(np.concatenate(parts)) for parts in (xx, yy)]
+    model = ReferenceFit()
+    model.x_mean.copy_(x.mean(0))
+    model.x_scale.copy_(x.std(0).clamp_min(0.025))
+    model.y_mean.copy_(y.mean(0))
+    model.y_scale.copy_(y.std(0).clamp_min(0.05))
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.00065)
+    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, a.steps, eta_min=0.000065)
+    a.output.parent.mkdir(parents=True, exist_ok=True)
+    with wandb.init(
+        project=a.project,
+        name="PM01 three trackers to robot references",
+        dir=str(a.output.parent),
+        mode="disabled" if a.no_wandb else "online",
+        config={"clips": len(selected), "frames": len(x), "steps": a.steps, "preview_ms": 180},
+    ) as wb:
+        for step in range(a.steps):
+            ix = torch.randint(len(x), (256,))
+            pred = model(x[ix])
+            loss = torch.nn.functional.smooth_l1_loss(
+                (pred - y[ix]) / model.y_scale, torch.zeros_like(pred)
+            )
+            optimizer.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
+            optimizer.step()
+            schedule.step()
+            if step % 100 == 0:
+                wb.log({"update": step, "normalized_pose_loss": float(loss.detach())})
+        tmp = a.output.with_suffix(".tmp")
+        torch.save(
+            {
+                "format": "pm01-three-point-reference-v1",
+                "model": model.state_dict(),
+                "order": list(cfg.algo.config.actor.backbone.joint_names),
+            },
+            tmp,
+        )
+        tmp.replace(a.output)
+        write(
+            a.output.with_suffix(".json"),
+            dict(
+                frames=len(x),
+                keys=[r["key"] for r in selected],
+                subjects=sorted({r["subject"] for r in selected}),
+                steps=a.steps,
+                lag_ms=180,
+                source_sha256=digest(a.library),
+                weights_sha256=digest(a.output),
+                wandb=wb.url,
+            ),
+        )
+        if not a.no_wandb:
+            wb.save(str(a.output.resolve()), base_path=str(a.output.parent.resolve()), policy="now")
+
+
+def load(path):
+    from omegaconf import OmegaConf
+    from pm01.paths import CONFIG
+
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    if state["format"] != "pm01-three-point-reference-v1":
+        raise ValueError("Unsupported three-point reference estimator")
+    cfg = OmegaConf.load(CONFIG / "training.yaml")
+    if list(cfg.algo.config.actor.backbone.joint_names) != state["order"]:
+        raise ValueError("Tracker target joint order does not match the configured SONIC actor")
+    model = ReferenceFit()
+    model.load_state_dict(state["model"])
+    return model.eval()
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    for opt in ("library", "bones", "output"):
+        p.add_argument("--" + opt, type=Path, required=True)
+    p.add_argument("--clips", type=int, default=768)
+    p.add_argument("--steps", type=int, default=6000)
+    p.add_argument("--threads", type=int, default=2)
+    p.add_argument("--project", default="GEAR_SONIC_PM01_EDU")
+    p.add_argument("--no-wandb", action="store_true")
+    args = p.parse_args()
+    if min(args.clips, args.steps, args.threads) < 1:
+        p.error("Training sizes must be positive")
+    fit(args)

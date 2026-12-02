@@ -24,7 +24,40 @@ def run(args):
     sdk = SDKWalk(cfg)
     g = mujoco.MjModel.from_xml_path(str(G1_XML))
     names = [g.joint(i).name for i in range(1, g.njnt)]
-    if args.mode == "planner":
+    packed_run = getattr(args, "run_reference", None)
+    native = getattr(args, "native_gait", None) is not None or packed_run is not None
+    steps = None
+    entry_frames = 0
+    stride = None
+    if native:
+        from pm01.native_run_command import generate as native_run
+
+        commands = args.command or [(10.0, 2.2, 0.0, 0.0)]
+        if len(commands) != 1 or tuple(commands[0][1:]) != (2.2, 0.0, 0.0):
+            raise ValueError("The native running source accepts one forward 2.2 m/s command")
+        if packed_run:
+            from pm01.native_run_command import load_reference
+
+            duration = commands[0][0]
+            if getattr(args, "repeat_stride", False):
+                from pm01.run_stride import extend
+
+                item, meta, _ = load_reference(packed_run, SDK, 9.0)
+                item, stride = extend(item, duration)
+                steps = int(round(duration * 50))
+            else:
+                item, meta, steps = load_reference(packed_run, SDK, duration)
+            if getattr(args, "course_calibration", None):
+                from pm01.run_course import calibrated
+
+                item = calibrated(item, args.course_calibration, args.policy, packed_run)
+            quality = meta["geometry"]
+        else:
+            item, quality, steps = native_run(
+                SDK, args.native_gait, args.native_prior, args.seed, commands[0][0]
+            )
+        key = "native_run"
+    elif args.mode == "planner":
         from pm01.planner import Planner, generate
 
         context = np.tile(g.qpos0, (4, 1))
@@ -42,6 +75,20 @@ def run(args):
         quality = None
     with tempfile.TemporaryDirectory() as tmp:
         ref = build_references(cfg, Path(tmp), {key: item})[key]
+    if getattr(args, "official_run_start", False):
+        from pm01.evaluate import OfficialStand, stand_pose, with_standing_start
+
+        sdk = OfficialStand(cfg, stand_pose(sdk.names))
+        joined = with_standing_start(sdk, ref, cfg.manager_env.commands.motion.body_names)
+        entry_frames = len(joined["future"]) - len(ref["future"])
+        ref = joined
+        steps += entry_frames
+        physical_seed = getattr(args, "standing_perturbation_seed", None)
+        if physical_seed is not None:
+            from pm01.fast_command import VariedStandingStart
+
+            sdk = VariedStandingStart(cfg, stand_pose(sdk.names))
+            sdk.seed = physical_seed
     if args.mode in ("smpl", "vr"):
         if args.packet:
             with np.load(args.packet, allow_pickle=False) as src:
@@ -69,6 +116,10 @@ def run(args):
                 raise ValueError("Mode adapter belongs to a different policy or modality")
             control.load_adapter(weights)
         actor = Replay(control.eval(), args.mode, packet)
+    if getattr(args, "track_course", False):
+        from pm01.run_course import RunCourse
+
+        actor = RunCourse(actor, entry_frames)
     cases = []
     nominal = sdk.kd.copy()
     clamp = OmegaConf.load(
@@ -78,12 +129,31 @@ def run(args):
         sdk.kd = kd
         for delay in (0, 20, 40):
             with torch.inference_mode():
-                result = simulate(sdk, cfg, actor, ref, delay // 20)
+                added = max(0, 20 - delay) if native else 0
+                result = simulate(
+                    sdk,
+                    cfg,
+                    actor,
+                    ref,
+                    (delay + added) // 20,
+                    steps=steps,
+                    record_flight=native,
+                    flight_start=entry_frames + 150,
+                    record_root=native,
+                )
+            if native:
+                xy = np.asarray(result.pop("root_xy_m"))
+                run_xy = xy[min(entry_frames, len(xy) - 1) :]
+                result.update(
+                    command_displacement_xy_m=(run_xy[-1] - run_xy[0]).tolist(),
+                    max_lateral_deviation_m=float(np.max(np.abs(run_xy[:, 1] - run_xy[0, 1]))),
+                )
+                result.update(added_buffer_ms=added, effective_delay_ms=delay + added)
             v = np.asarray(result.pop("velocity_xy_m_s"))
             result.update(mean_velocity_xy_m_s=v.mean(axis=0).tolist())
             if args.mode == "planner":
                 run = np.array([np.cos(commands[-1][2]), np.sin(commands[-1][2])])
-                window = v[150:450] @ run
+                window = v[entry_frames + 150 : entry_frames + 450] @ run
                 sustained = len(window) == 300
                 result.update(
                     forward_median_3_9s=float(np.median(window)) if sustained else None,
@@ -95,6 +165,13 @@ def run(args):
                         and np.percentile(window, 10) >= 1.7
                     ),
                 )
+            if native and result["completed"]:
+                steady = v[entry_frames + 150 :, 0]
+                result.update(
+                    post_acceleration_median_mps=float(np.median(steady)),
+                    post_acceleration_p10_mps=float(np.quantile(steady, 0.1)),
+                    final_two_seconds_mean_mps=float(v[-100:, 0].mean()),
+                )
             cases.append(dict(delay_ms=delay, damping=damping, **result))
     report = dict(
         mode=args.mode,
@@ -104,6 +181,26 @@ def run(args):
         controller="Direct-reference teacher" if direct_teacher else "SONIC",
         policy_sha256=digest(args.policy),
     )
+    if native:
+        report.update(
+            standing_perturbation_seed=getattr(args, "standing_perturbation_seed", None),
+            course_calibration_sha256=(
+                digest(args.course_calibration)
+                if getattr(args, "course_calibration", None)
+                else None
+            ),
+            track_course=getattr(args, "track_course", False),
+            repeated_stride=stride,
+            native_reference_prior_sha256=(
+                meta["prior_sha256"] if packed_run else digest(args.native_prior)
+            ),
+            packed_reference_sha256=digest(packed_run) if packed_run else None,
+            native_reference_seed=meta["reference_seed"] if packed_run else args.seed,
+            native_reference_delay_ms=20,
+            entry_frames=entry_frames,
+            running_seconds=steps / 50 - entry_frames / 50,
+            start="official_stand" if entry_frames else "reference_pose",
+        )
     if args.mode == "planner":
         report.update(
             commands=commands,
@@ -137,6 +234,34 @@ def main():
     p.add_argument("--adapter", type=Path)
     p.add_argument("--planner", type=Path)
     p.add_argument(
+        "--course-calibration", type=Path, help="Align a packed run to the measured forward course"
+    )
+    p.add_argument(
+        "--track-course", action="store_true", help="Correct running heading from lateral drift"
+    )
+    p.add_argument(
+        "--repeat-stride",
+        action="store_true",
+        help="Extend a packed straight run with a matched steady stride",
+    )
+    p.add_argument(
+        "--run-reference",
+        type=Path,
+        help="Play a precomputed native forward run without loading a gait teacher",
+    )
+    p.add_argument("--native-gait", type=Path, help="Use the native PM01 forward running reference")
+    p.add_argument("--native-prior", type=Path, help="Trained speed prior for --native-gait")
+    p.add_argument(
+        "--standing-perturbation-seed",
+        type=int,
+        help="Perturb the simulated physical standing pose before running",
+    )
+    p.add_argument(
+        "--official-run-start",
+        action="store_true",
+        help="Include 2 s in official standing posture and a 1 s handover before running",
+    )
+    p.add_argument(
         "--command",
         action="append",
         nargs=4,
@@ -147,6 +272,26 @@ def main():
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
+    if bool(args.native_gait) != bool(args.native_prior):
+        p.error("--native-gait and --native-prior are used together")
+    if args.course_calibration and (not args.run_reference or args.track_course):
+        p.error("Course calibration requires a packed reference and disables dynamic steering")
+    if args.track_course and not (args.native_gait or args.run_reference):
+        p.error("--track-course requires a native running reference")
+    if args.repeat_stride and not args.run_reference:
+        p.error("--repeat-stride requires --run-reference")
+    if args.run_reference and args.native_gait:
+        p.error("Choose a packed running reference or a generator")
+    if (args.native_gait or args.run_reference) and (
+        args.mode != "planner" or args.direct_teacher or args.planner or args.csv
+    ):
+        p.error(
+            "Native running requires SONIC planner mode with the native gait as its only source"
+        )
+    if args.standing_perturbation_seed is not None and not args.official_run_start:
+        p.error("--standing-perturbation-seed requires --official-run-start")
+    if args.official_run_start and not (args.native_gait or args.run_reference):
+        p.error("--official-run-start requires a native running reference")
     if args.direct_teacher and args.mode not in ("robot", "planner"):
         p.error("--direct-teacher requires --mode robot or planner")
     os.environ["PM01_WORK"] = str(args.work.resolve())

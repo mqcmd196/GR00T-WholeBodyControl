@@ -177,6 +177,22 @@ def run(args):
         selected_policy = WORK / read(marker)["selected"] / "last.pt"
         package(WORK, args.arm_height_output, selected_policy)
 
+    speed_status = WORK / "speed_teacher/running-source.json"
+    teacher_selection = WORK / "speed_teacher/teacher_selection.json"
+    if (args.speed_teacher and speed_status.is_file() and read(speed_status)["accepted"]
+            and read(teacher_selection)["teacher_passed"]
+            and read(teacher_selection)["teacher_sha256"] == read(speed_status)["prior_sha256"]):
+        from pm01.run_course import prepare_course
+
+        if args.arm_height_output:
+            bundle = args.arm_height_output
+            prepare_course(bundle, bundle / "controller/last.pt", bundle / "references/run-2p2.npz",
+                           bundle / "references/run-course.json")
+        else:
+            selected = WORK / read(marker)["selected"] / "last.pt"
+            prepare_course(WORK, selected, WORK / "speed_teacher/run-2p2.npz",
+                           WORK / "speed_teacher/run-course.json")
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)

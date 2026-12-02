@@ -39,6 +39,23 @@ def package(work, output, parent_path, verified_policy=None):
         "controller/robot-reference.torchscript.pt",
         *("modes/" + mode + ".pt" for mode in adapters),
     }
+    extras = {
+        "modes/headset-reference.pt": work / "modes/headset-reference.pt",
+        "references/run-2p2.npz": work / "speed_teacher/run-2p2.npz",
+    }
+    extras = {name: path for name, path in extras.items() if path.is_file()}
+    speed_record = work / "speed_teacher/running-source.json"
+    if "references/run-2p2.npz" in extras and speed_record.exists():
+        selection = read(work / "speed_teacher/teacher_selection.json")
+        status = read(speed_record)
+        if (not status["accepted"] or not selection["teacher_passed"]
+                or selection["teacher_sha256"] != status["prior_sha256"]):
+            extras.pop("references/run-2p2.npz")
+        elif status["reference_sha256"] != digest(extras["references/run-2p2.npz"]):
+            raise ValueError("Native running reference does not match its generation receipt")
+    if extras:
+        inputs["motion_inputs"] = {name: digest(path) for name, path in extras.items()}
+        expected.update(extras)
     manifest = dict(**inputs, sha256={})
     if output.exists() or output.is_symlink():
         if (output / "manifest.json").is_file():
@@ -100,6 +117,11 @@ def package(work, output, parent_path, verified_policy=None):
             file = bundle / "modes" / (mode + ".pt")
             torch.save({**weights, "controller": sha}, file)
             manifest["sha256"][str(file.relative_to(bundle))] = digest(file)
+        for name, path in extras.items():
+            target = bundle / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+            manifest["sha256"][name] = digest(target)
         write(bundle / "manifest.json", manifest)
         bundle.rename(output)
     return manifest

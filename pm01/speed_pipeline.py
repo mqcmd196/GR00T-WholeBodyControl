@@ -169,6 +169,49 @@ def _run(args):
     if not policy:
         raise ValueError("Provide the trained robot policy with --student-work")
     student_work = Path(student_work).resolve()
+    # Both the generated reference and the downstream closed-loop evaluation use
+    # the chosen student's model assets, even when the speed study has its own workspace.
+    import os
+
+    env = dict(os.environ, PM01_WORK=str(student_work), PM01_SDK=str(SDK))
+    pack = root / "run-2p2.npz"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pm01.native_run_command",
+            "--gait",
+            str(gait),
+            "--prior",
+            str(fit / "selected.npy"),
+            "--output",
+            str(pack),
+            "--status", str(root / "running-source.json"),
+        ],
+        check=True,
+        env=env,
+    )
+    if read(root / "running-source.json")["accepted"]:
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pm01.sim",
+                "--work",
+                str(student_work),
+                "--policy",
+                str(policy),
+                "--mode",
+                "planner",
+                "--run-reference",
+                str(pack),
+                "--official-run-start",
+                "--output",
+                str(root / "standing-run.json"),
+            ],
+            check=True,
+            env=env,
+        )
     retention = student_work / "data/validation.pkl"
     convert = Path(__file__).with_name("native_references.py")
     bank_key = hashlib.sha256(
