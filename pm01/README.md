@@ -144,6 +144,20 @@ The source-pose audit compares each raw BVH pelvis rotation with the converted r
 
 The initial XY/yaw change produced the same 29/48 completions on the four high-error training clips and 36/48 on the four low-error controls. A second trial used `--intervention pelvis` in a separate output directory. It kept the original initialization and increased the final IK pelvis rotation cost from 5 to 50. All eight clips passed the geometric checks. Median pelvic rotation error on the four high-error clips improved by 28.4°, but the frozen teacher completed 0/48 trials on the corrected references. On the four controls it completed 17/48. The 612-case benchmark still uses the original references. [Initialization trial](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/jytpq4zk) · [Final IK objective trial](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pgaj13fg)
 
+With the same corrected high-error references, the established SONIC completed 18/48 and the student distilled from the 24k teacher completed 3/48. Their respective counts on the four control clips were 39/48 and 33/48. A four-second search for leg target corrections in the physical simulator increased tracking time in one fitted 40 ms condition from 1.02 to 2.58 seconds. It produced zero additional four-second completions. The output of `python -m pm01.walk_action_probe --help` describes the training-only search. [Matched controllers](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/bbjc83jh) · [Four-second action search](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/7w3dgi6b)
+
+To test whether the direct teacher can learn from references that its own distilled SONIC already tracks, retain the original motions and add each corrected training target as a separate variant. A full SDK rollout from a reference start under at least one of six drive and delay conditions qualifies a target. The source recording keeps its sampling mass. The eight-clip pilot yielded four qualifying targets. This option uses the distilled student from the raw-data recipe. The established controller is only a separate benchmark.
+
+```bash
+python -m pm01.walk_seed_trial --work "$WORK" --checkpoint "$EXT_24K/last.pt" \
+  --source-audit "$DIAG/pelvis.json" --training-sdk "$WALK_SCORES" \
+  --intervention pelvis --out "$DIAG/pelvis-pilot"
+python -m pm01.replay_walk_targets --work "$WORK" --trial "$DIAG/pelvis-pilot/sdk.json" \
+  --student "$STUDENT" --out "$WITNESSED_WALKS"
+python -m pm01.extend_teacher --work "$WORK" --from-continuation "$EXT_24K" \
+  --walk-windows "$WITNESSED_WALKS" --out "$WITNESSED_TEACHER" --updates 30000 --keep-every 3000
+```
+
 ## Control the simulated PM01
 
 The student distilled from the 24k teacher was evaluated with the same input-encoder training budget, validation clips, three command delays and two drive settings as the first full-corpus student. These counts are completed SDK trials. Two of the 64 validation clips lack paired SMPL recordings. [Input-mode comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/sqzhjxk1)
