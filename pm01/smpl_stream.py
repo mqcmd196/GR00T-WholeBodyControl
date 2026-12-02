@@ -37,24 +37,39 @@ def buffered_packets(packets):
         samples = list(window)
         samples += [samples[-1]] * (10 - len(samples))
         first = dict(window.popleft())
-        first["pose_aa"] = np.stack([p["pose_aa"] for p in samples])
+        for key in channels:
+            first[key] = np.stack([p[key] for p in samples])
         if "wrist" in first:
             first["wrist"] = np.stack([p["wrist"] for p in samples])
         first["latest_input_frame"] = samples[-1]["frame"]
         return first
 
     has_wrist = None
+    channels = None
     for index, packet in enumerate(packets):
         if packet["frame"] != index:
             raise ValueError("Missing or out-of-order 50 Hz SMPL input frame")
-        pose = np.asarray(packet["pose_aa"], dtype=np.float32)
-        if pose.shape not in ((72,), (24, 3)) or not np.isfinite(pose).all():
-            raise ValueError("Buffered SMPL input requires one finite 72-value pose per frame")
+        keys = ("pose_aa",) if "pose_aa" in packet else ("local_joints", "root_wxyz")
+        if channels is not None and keys != channels:
+            raise ValueError("SMPL input format changed during playback")
+        channels = keys
+        sample = dict(packet)
+        if keys == ("pose_aa",):
+            pose = np.asarray(packet["pose_aa"], dtype=np.float32)
+            if pose.shape not in ((72,), (24, 3)) or not np.isfinite(pose).all():
+                raise ValueError("Buffered SMPL input requires one finite 72-value pose per frame")
+            sample["pose_aa"] = pose.reshape(72)
+        else:
+            local = np.asarray(packet.get("local_joints"), dtype=np.float32)
+            root = np.asarray(packet.get("root_wxyz"), dtype=np.float32)
+            if (local.shape != (24, 3) or not np.isfinite(local).all() or root.shape != (4,)
+                or not np.isclose(np.linalg.norm(root), 1, atol=0.002, rtol=0)):
+                raise ValueError("Expected 24 finite pelvis-local joints and one unit wxyz root rotation")
+            sample.update(local_joints=local, root_wxyz=root)
         if has_wrist is None:
             has_wrist = "wrist" in packet
         if ("wrist" in packet) != has_wrist:
             raise ValueError("Wrist data must be present throughout the buffered stream or omitted")
-        sample = dict(packet, pose_aa=pose.reshape(72))
         if has_wrist:
             wrist = np.asarray(sample["wrist"], dtype=np.float32)
             if wrist.shape != (6,) or not np.isfinite(wrist).all():
