@@ -127,6 +127,17 @@ def prepare(args):
                 raise ValueError(f"Changed training input: {name}")
         return previous
 
+    parent = torch.load(args.checkpoint, weights_only=True, mmap=True, map_location="cpu")
+    if "arm_tracking" in parent:
+        raise ValueError("Train from the base SONIC checkpoint, then add arm tracking for inference")
+    actor = parent["policy"] if "policy" in parent else parent["policy_state_dict"]
+    critic = parent["critic"] if "critic" in parent else parent["value_state_dict"]
+    build(True).load_state_dict(actor, strict=True)
+    if "joint_names" in parent and list(parent["joint_names"]) != list(SDKWalk(settings()).names):
+        raise ValueError("Controller joint order differs from the robot reference")
+    if critic["critic_module.network.0.weight"].shape != (1024, 1395):
+        raise ValueError("Incompatible PM01 critic")
+
     for name in ("assets", "sources"):
         target = work / name
         if not target.exists():
@@ -159,14 +170,6 @@ def prepare(args):
     joblib.dump(library, temp)
     temp.replace(data / "train.pkl")
     write(data / "manifest.json", {**manifest, "clips": revised})
-    parent = torch.load(args.checkpoint, weights_only=True, mmap=True, map_location="cpu")
-    actor = parent["policy"] if "policy" in parent else parent["policy_state_dict"]
-    critic = parent["critic"] if "critic" in parent else parent["value_state_dict"]
-    build(True).load_state_dict(actor, strict=True)
-    if "joint_names" in parent and list(parent["joint_names"]) != list(SDKWalk(settings()).names):
-        raise ValueError("Controller joint order differs from the robot reference")
-    if critic["critic_module.network.0.weight"].shape != (1024, 1395):
-        raise ValueError("Incompatible PM01 critic")
     (work / "distill").mkdir(exist_ok=True)
     temporary = work / "distill/initial.tmp"
     torch.save(dict(policy=actor, critic=critic), temporary)

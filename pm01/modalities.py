@@ -1,10 +1,12 @@
 """Public SONIC SMPL and three-point VR encoders driving the PM01 decoder."""
 
 from pathlib import Path
+
 import numpy as np
+from scipy.spatial.transform import Rotation
 import torch
 from torch import nn
-from scipy.spatial.transform import Rotation
+
 from pm01.paths import ASSETS
 
 
@@ -165,6 +167,13 @@ def load_actor(path, *, student=True):
     actor.load_state_dict(
         state["policy"] if "policy" in state else state["policy_state_dict"], strict=True
     )
+    if "arm_tracking" in state:
+        if not student:
+            raise ValueError("Wrist-height tracking requires a robot-reference SONIC actor")
+        from pm01.arm_tracking import ArmHeight, ArmPolicy
+
+        parameters = state["arm_tracking"]
+        actor = ArmPolicy(actor, ArmHeight(parameters["geometry"], parameters["gain"]))
     return actor.eval()
 
 
@@ -233,6 +242,7 @@ class VRCalibration:
 
     def __init__(self):
         import mujoco
+
         from pm01.bones_retarget import G1_XML
         from pm01.paths import CONFIG, read
         from pm01.transfer_projection import pattern_values

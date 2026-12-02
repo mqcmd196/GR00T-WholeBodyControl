@@ -44,6 +44,22 @@ python -m pm01.teacher_validation --work "$WORK" --student-checkpoint "$DAILY/fi
 
 Use `--prepare-only` to build and check the training library on CPU. Supply the same SDK and description paths as the parent run. The output records motion hashes, sampling counts, updated weights and the W&B run. The standard validation panel uses the original subjects and physical thresholds.
 
+### Distal arm tracking in simulation
+
+To package arm feedback in the same training command, add `--arm-height-output /scratch/pm01-arm-sim` to `python -m pm01`. The recipe uses its validation-selected student. An existing control bundle can also be extended with the following commands.
+
+```bash
+python -m pm01.arm_bundle --work "$WORK" --output "$ARM_SIM"
+python -m pm01.sim --work "$ARM_SIM" --policy "$ARM_SIM/controller/last.pt" \
+  --mode robot --key rock_out_002__A484 --output "$ARM_SIM/rock-out.json"
+```
+
+Choose a validation key in your local motion library. The new bundle contains an eager checkpoint and a TorchScript module accepting 1,410 input features per batch row. It reuses the prepared assets, motions and SDK. The addition estimates distal arm heights from measured joint angles, gravity and the robot reference. It applies bounded corrections to the ten arm outputs. SMPL and VR adapters retain the learned decoder and use the separately packaged adapter files.
+
+On the established PM01 controller, SDK completions rose from 439 to 447 out of 612 paired validation conditions. Nine conditions gained a completion and one floor-motion condition lost it. All 59 previously completed walking trials still finished, including 19 at 40 ms. In six walking and hand-command trials the robot stayed upright and raised its left hand 20.1–20.3 cm for a 20 cm command. [Paired validation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/xp9wbdmt) · [Walking and hand trials](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/zivsdxyl)
+
+After checkpoint selection, 36 clips from eight additional validation people gave 179/216 completions, up from 173/216. One previously unsuccessful two-handed pickup gesture finished under all six delay and damping combinations. This exercise measures the body trajectory of the pickup gesture. The packaged controller and all three input adapters are available as the `pm01-sonic-sdk-daily-20261202` W&B model artifact. [Additional people](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/ct34v14l) · [Model and evaluation files](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-sim-daily-arm-20261202)
+
 ### Measured full-corpus run
 
 A fresh run from public G1 weights and original recordings finished retargeting, teacher training, SONIC distillation, PPO, controller export and input-mode evaluation in 5 h 48 min 45 s on one GB200. It used 6,024 training clips, 86 validation clips, 1,024 environments and a shortened schedule of 4,000 / 1,200 / 600 updates. Two standing-start training clips were missing in this run. The current motion index includes both source recordings. The standard 48,000 / 8,000 / 6,000 schedule has a different compute budget.

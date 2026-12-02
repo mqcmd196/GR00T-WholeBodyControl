@@ -13,6 +13,7 @@ STAGES = ("prepare", "teacher", "distill", "finetune", "evaluate")
 
 def run(args):
     from omegaconf import OmegaConf
+
     from pm01.paths import ASSETS, CONFIG, DATA, REPO, WORK, digest, read, write
     from pm01.sources import G1_SHA
 
@@ -63,8 +64,8 @@ def run(args):
         PYTHONPATH=str(REPO) + os.pathsep + os.environ.get("PYTHONPATH", ""),
     )
     if not (WORK / "prepared.json").exists():
-        from pm01.sources import prepare
         from pm01.motions import prepare as motions
+        from pm01.sources import prepare
 
         prepare(args.checkpoint, args.gmr_source, bool(args.sdk))
         motions(args.bones, args.lafan, args.profile, args.workers)
@@ -170,6 +171,11 @@ def run(args):
         from pm01.speed_pipeline import run as speed_pipeline
 
         speed_pipeline(args)
+    if args.arm_height_output:
+        from pm01.arm_bundle import package
+
+        selected_policy = WORK / read(marker)["selected"] / "last.pt"
+        package(WORK, args.arm_height_output, selected_policy)
 
 
 def main():
@@ -185,6 +191,10 @@ def main():
     p.add_argument("--through", choices=STAGES, default="evaluate")
     p.add_argument("--backend", choices=("isaac", "sdk"), default="isaac")
     p.add_argument("--envs", type=int)
+    p.add_argument(
+        "--arm-height-output", type=Path,
+        help="Also package the selected controller with PM01 distal arm feedback in this directory",
+    )
     p.add_argument("--features", choices=("robot", "all"), default="robot")
     p.add_argument(
         "--speed-teacher",

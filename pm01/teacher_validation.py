@@ -10,11 +10,10 @@ def score_policy(policy, clips, student=False):
     import torch
 
     from pm01.evaluate import evaluate
-    from pm01.models import build
+    from pm01.modalities import load_actor
 
     torch.set_num_threads(1)
-    actor = build(student).eval()
-    actor.load_state_dict(torch.load(policy, map_location="cpu", weights_only=True, mmap=True)["policy"])
+    actor = load_actor(policy, student=student)
     return evaluate(actor, clips)
 
 
@@ -109,7 +108,9 @@ def main():
     parser.add_argument("--workers", type=int, default=1)
     checkpoint = parser.add_mutually_exclusive_group()
     checkpoint.add_argument("--checkpoint", type=Path, help="Direct teacher to compare with the original students")
-    checkpoint.add_argument("--student-checkpoint", type=Path, help="SONIC policy to compare with the original students")
+    checkpoint.add_argument(
+        "--student-checkpoint", type=Path, help="SONIC policy to compare with the original students"
+    )
     parser.add_argument("--project", default="GEAR_SONIC_PM01_EDU")
     parser.add_argument("--no-wandb", action="store_true")
     args = parser.parse_args()
@@ -120,7 +121,9 @@ def main():
     out = args.out.resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     policy = (args.student_checkpoint or args.checkpoint or work / "teacher/last.pt").resolve()
-    compare(work, out, args.workers, args.project, args.no_wandb, policy, student=args.student_checkpoint is not None)
+    compare(
+        work, out, args.workers, args.project, args.no_wandb, policy, student=args.student_checkpoint is not None
+    )
 
 
 if __name__ == "__main__":
