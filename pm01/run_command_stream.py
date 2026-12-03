@@ -66,14 +66,17 @@ def run(a, lines):
     updates = []
     timings = []
 
-    def prepare():
-        started = time.monotonic()
-        commands = np.array(
+    def current_commands():
+        return np.array(
             [
                 [((updates[j + 1][0] if j + 1 < len(updates) else total) - t) / 50, speed, heading]
                 for j, (t, speed, heading) in enumerate(updates)
             ]
         )
+
+    def prepare():
+        started = time.monotonic()
+        commands = current_commands()
         bias = slowdown_bias(a.slowdown_calibration, signatures) if np.any(commands[:, 1] < 2.2) else 0
         planned = motion(straight, commands, total + 46, audit, bank_turn=True, slow_bias=bias)
         check = audit.check(planned)
@@ -99,14 +102,17 @@ def run(a, lines):
         speed = packet.get("speed_mps")
         course = packet.get("course_deg")
         if (
-            speed not in (0, 1.4, 2.2)
+            not isinstance(speed, (int, float))
+            or isinstance(speed, bool)
+            or not np.isfinite(speed)
+            or (not 0 <= speed <= 2.2 if getattr(a, "rolling", False) else speed not in (0, 1.4, 2.2))
             or not isinstance(course, (int, float))
             or not np.isfinite(course)
-            or abs(course) > 30
+            or abs(course) > (180 if getattr(a, "rolling", False) else 30)
             or (i == 0 and (speed, course) != (2.2, 0))
         ):
             raise ValueError(
-                "Start forward at 2.2 m/s, then send 0, 1.4 or 2.2 m/s with course within ±30 degrees"
+                "Start forward at 2.2 m/s. Rolling commands accept speeds 0–2.2 m/s and courses ±180°; fixed commands accept 0/1.4/2.2 m/s and ±30°."
             )
         if updates and (speed, course) == updates[-1][1:]:
             return False
@@ -116,10 +122,28 @@ def run(a, lines):
     receive(0)
     active, entry = prepare()
 
+    rolling = None
+    commands = current_commands()
+    if getattr(a, "rolling", False):
+        from pm01.rolling_run import RollingRun
+
+        rolling = RollingRun(
+            straight, audit, cfg, active, entry, slowdown_bias(a.slowdown_calibration, signatures)
+        )
+    command_times = []
+
     def step(t):
-        nonlocal active
+        nonlocal active, commands
         i = t - entry
-        if i > 0 and receive(i):
+        changed = i > 0 and receive(i)
+        if changed:
+            commands = current_commands()
+        if rolling is not None and i >= 0:
+            started = time.perf_counter()
+            active = rolling.update(t, commands, changed)
+            if changed:
+                command_times.append(time.perf_counter() - started)
+        elif changed:
             active, _ = prepare()
         return active
 
@@ -132,6 +156,7 @@ def run(a, lines):
         steps=entry + total,
         record_root=True,
         reference_for_tick=step,
+        measure_tick=rolling is not None,
     )
     sim.pop("velocity_xy_m_s")
     xy = np.asarray(sim.pop("root_xy_m"))
@@ -147,6 +172,9 @@ def run(a, lines):
         dict(
             **signatures,
             updates=updates,
+            rolling=rolling is not None,
+            rolling_prepare_s=rolling.times if rolling is not None else [],
+            command_apply_s=command_times,
             segments=segments,
             requested_s=a.seconds,
             prep_wall_s=timings,
@@ -166,6 +194,9 @@ if __name__ == "__main__":
     p.add_argument("--seconds", required=True, type=float)
     p.add_argument("--delay-ms", type=int, choices=(0, 20, 40), default=20)
     p.add_argument("--damping", choices=("nominal", "sdk"), default="sdk")
+    p.add_argument(
+        "--rolling", action="store_true", help="Rebuild a short forecast immediately on receipt of a new command"
+    )
     p.add_argument("--seed", type=int)
     p.add_argument("--slowdown-calibration", type=Path)
     args = p.parse_args()

@@ -26,7 +26,8 @@ def test_angular_prediction_uses_only_the_given_pair_and_is_bounded():
 
 
 @pytest.mark.parametrize("length", [0, 3, 10, 17])
-def test_buffer_waits_for_measurements_and_flushes_per_frame_wrists(length):
+@pytest.mark.parametrize("lookahead", [0, 3, 9])
+def test_buffer_waits_for_measurements_and_flushes_per_frame_wrists(length, lookahead):
     received = []
 
     def stream():
@@ -35,8 +36,8 @@ def test_buffer_waits_for_measurements_and_flushes_per_frame_wrists(length):
             yield dict(frame=i, pose_aa=np.full((24, 3), i), wrist=np.full(6, -i))
 
     count = 0
-    for i, packet in enumerate(buffered_packets(stream())):
-        indices = np.minimum(i + np.arange(10), length - 1)
+    for i, packet in enumerate(buffered_packets(stream(), lookahead)):
+        indices = np.minimum(i + np.arange(10), min(length - 1, i + lookahead))
         assert packet["frame"] == i and packet["latest_input_frame"] == received[-1] == indices[-1]
         np.testing.assert_array_equal(packet["pose_aa"], np.tile(indices[:, None], (1, 72)))
         np.testing.assert_array_equal(packet["wrist"], np.tile(-indices[:, None], (1, 6)))

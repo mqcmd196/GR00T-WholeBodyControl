@@ -29,8 +29,10 @@ def preview(poses, previous, method):
     return pred.as_rotvec().reshape(-1, 10, 72).astype("f")
 
 
-def buffered_packets(packets):
-    """Emit frame t after receiving t+9. A finite stream repeats its last pose at EOF."""
+def buffered_packets(packets, lookahead=9):
+    """Emit ten SONIC samples after 0–9 future packets, holding the last known pose."""
+    if not isinstance(lookahead, int) or not 0 <= lookahead <= 9:
+        raise ValueError("SMPL lookahead must be a whole number of frames from 0 to 9")
     window = deque()
 
     def oldest():
@@ -76,7 +78,7 @@ def buffered_packets(packets):
                 raise ValueError("Expected six finite wrist values per buffered input frame")
             sample["wrist"] = wrist
         window.append(sample)
-        if len(window) == 10:
+        if len(window) == lookahead + 1:
             yield oldest()
     while window:
         yield oldest()

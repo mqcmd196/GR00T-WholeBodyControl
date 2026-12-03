@@ -38,11 +38,27 @@ def tracker_recording(q, model, ankles=False):
     return xyz, quat
 
 
-def tracker_measurements(xyz, quat, previous=None):
+def validated_poses(xyz, quat, ankle_valid=None):
+    """Ignore only explicitly untracked ankles; every tracked pose must be finite."""
+    xyz = np.asarray(xyz, dtype=float)
+    quat = np.asarray(quat, dtype=float)
     if xyz.ndim != 3 or xyz.shape[1:] not in ((3, 3), (5, 3)) or quat.shape != (*xyz.shape[:2], 4):
-        raise ValueError("Expected head/hand poses or head/hand and both ankle poses")
-    if not np.isfinite(xyz).all() or not np.isfinite(quat).all():
-        raise ValueError("Nonfinite tracker pose")
+        raise ValueError("Expected a position and orientation for each tracker")
+    if ankle_valid is not None:
+        valid = np.asarray(ankle_valid)
+        if xyz.shape[1] != 5 or valid.dtype != bool or valid.shape != (len(xyz), 2):
+            raise ValueError("Supply two boolean ankle_valid flags for each five-point frame")
+        xyz = xyz.copy()
+        quat = quat.copy()
+        xyz[:, 3:][~valid] = 0.0
+        quat[:, 3:][~valid] = [0, 0, 0, 1]
+    if not np.isfinite(xyz).all() or not np.isfinite(quat).all() or (np.linalg.norm(quat, axis=-1) < 1e-9).any():
+        raise ValueError("A measured tracker has an invalid pose")
+    return xyz, quat
+
+
+def tracker_measurements(xyz, quat, previous=None, ankle_valid=None):
+    xyz, quat = validated_poses(xyz, quat, ankle_valid)
     frame, previous = measurements(xyz[:, :3], quat[:, :3], previous)
     if xyz.shape[1] == 5:
         yaw = head_yaw(quat[:, 2])
@@ -53,12 +69,18 @@ def tracker_measurements(xyz, quat, previous=None):
         axes = (
             (heading * Rotation.from_quat(quat[:, 3:].reshape(-1, 4))).as_matrix()[:, :, :2].reshape(len(xyz), 12)
         )
+        if ankle_valid is not None:
+            valid = np.asarray(ankle_valid, dtype=bool)
+            if valid.shape != (len(xyz), 2):
+                raise ValueError("Expected one validity flag per ankle and frame")
+            local = np.where(np.repeat(valid, 3, axis=1), local, 0)
+            axes = np.where(np.repeat(valid, 6, axis=1), axes, 0)
         frame = np.column_stack([frame, local, axes]).astype("f")
     return frame, previous
 
 
-def features(xyz, quat, offsets=OFFSETS):
-    frame, _ = tracker_measurements(xyz, quat)
+def features(xyz, quat, offsets=OFFSETS, ankle_valid=None):
+    frame, _ = tracker_measurements(xyz, quat, ankle_valid=ankle_valid)
     return frame[np.clip(np.arange(len(frame))[:, None] + offsets, 0, len(frame) - 1)].reshape(len(frame), -1)
 
 
@@ -69,6 +91,9 @@ def head_yaw(quat):
 
 def buffered_packets(packets, scale=1.0, *, ankles=False, offsets=OFFSETS):
     """Yield frame t after at most nine subsequent packets; repeat the endpoint on EOF."""
+    preview = int(offsets[-1])
+    if preview < 0 or offsets[0] > 0 or np.any(np.diff(offsets) <= 0):
+        raise ValueError("Tracker offsets must span frame zero in ascending order")
     window = deque(maxlen=int(offsets[-1] - offsets[0] + 1))
     pending = deque()
     previous = None
@@ -81,23 +106,26 @@ def buffered_packets(packets, scale=1.0, *, ankles=False, offsets=OFFSETS):
     for i, packet in enumerate(packets):
         if packet["frame"] != i:
             raise ValueError("Expected contiguous 50 Hz tracker packets starting at zero")
-        xyz = TO_ROBOT.apply(packet["openxr_position"]) * scale
-        rot = (TO_ROBOT * Rotation.from_quat(packet["openxr_xyzw"]) * TO_ROBOT.inv()).as_quat()
+        valid = packet.get("ankle_valid")
+        flags = None if valid is None else [valid]
+        xyz, rot = validated_poses([packet["openxr_position"]], [packet["openxr_xyzw"]], flags)
+        xyz = TO_ROBOT.apply(xyz[0]) * scale
+        rot = (TO_ROBOT * Rotation.from_quat(rot[0]) * TO_ROBOT.inv()).as_quat()
         if xyz.shape != (5 if ankles else 3, 3):
             raise ValueError(
                 "Unexpected tracker count. Supply left hand, right hand, head, then both ankles if required."
             )
-        v, previous = tracker_measurements(xyz[None], rot[None], previous)
+        v, previous = tracker_measurements(xyz[None], rot[None], previous, flags)
         if not window:
             window.extend([v[0]] * (window.maxlen - 1))
         window.append(v[0])
         pending.append((packet, head_yaw(rot[2])))
-        if len(pending) > PREVIEW:
+        if len(pending) > preview:
             yield take(i)
     if pending:
-        for virtual_tick in range(i + 1, i + PREVIEW + 1):
+        for virtual_tick in range(i + 1, i + preview + 1):
             window.append(window[-1])
-            if virtual_tick >= PREVIEW:
+            if virtual_tick >= preview:
                 yield take(i)
 
 
@@ -134,12 +162,12 @@ class ReferenceFit(nn.Module):
 
 
 class ReferenceReplay:
-    def __init__(self, actor, model, xyz, rotations):
+    def __init__(self, actor, model, xyz, rotations, ankle_valid=None):
         self.actor = actor
         self.model = model
         with torch.inference_mode():
             self.predictions = model(
-                torch.from_numpy(features(xyz, rotations, getattr(model, "offsets", OFFSETS)))
+                torch.from_numpy(features(xyz, rotations, getattr(model, "offsets", OFFSETS), ankle_valid))
             )
         self.headings = head_yaw(rotations[:, 2])
 
@@ -171,9 +199,7 @@ def fit(a):
     lib = joblib.load(a.library, mmap_mode="r")
     with (CONFIG / "motions.tsv").open() as f:
         catalog = list(csv.DictReader(f, delimiter="\t"))
-    reserved = {
-        r["subject"] for r in catalog if r["split"] != "train" and r["source"].endswith(".csv")
-    }
+    reserved = {r["subject"] for r in catalog if r["split"] != "train" and r["source"].endswith(".csv")}
     rows = [
         r
         for r in catalog
@@ -236,9 +262,7 @@ def fit(a):
         for step in range(a.steps):
             ix = torch.randint(len(x), (256,))
             pred = model(x[ix])
-            loss = torch.nn.functional.smooth_l1_loss(
-                (pred - y[ix]) / model.y_scale, torch.zeros_like(pred)
-            )
+            loss = torch.nn.functional.smooth_l1_loss((pred - y[ix]) / model.y_scale, torch.zeros_like(pred))
             optimizer.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
@@ -283,6 +307,8 @@ def load(path):
         "pm01-three-point-reference-v1",
         "pm01-tracker-retrieval-v1",
         "pm01-five-point-reference-v1",
+        "pm01-five-point-short-preview-v1",
+        "pm01-three-point-short-preview-v1",
         "pm01-long-headset-reference-v1",
     ):
         raise ValueError("Unsupported tracker reference estimator")
@@ -290,10 +316,17 @@ def load(path):
     if list(cfg.algo.config.actor.backbone.joint_names) != state["order"]:
         raise ValueError("Tracker target joint order does not match the configured SONIC actor")
     model = ReferenceFit(
-        {"pm01-five-point-reference-v1": 490, "pm01-long-headset-reference-v1": len(LONG_OFFSETS) * 31}.get(
-            state["format"], 310
-        )
+        {
+            "pm01-five-point-reference-v1": 490,
+            "pm01-five-point-short-preview-v1": 490,
+            "pm01-long-headset-reference-v1": len(LONG_OFFSETS) * 31,
+        }.get(state["format"], 310)
     )
+    if state["format"] in ("pm01-five-point-short-preview-v1", "pm01-three-point-short-preview-v1"):
+        preview = state["preview"]
+        if not isinstance(preview, int) or not 0 <= preview < PREVIEW:
+            raise ValueError("Invalid short-lookahead tracker checkpoint")
+        model.offsets = HISTORY + preview
     model.load_state_dict(state["model"])
     if state["format"] == "pm01-tracker-retrieval-v1":
         from pm01.tracker_retrieval import RetrievedReference

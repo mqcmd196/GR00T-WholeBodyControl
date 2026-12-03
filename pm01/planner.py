@@ -11,6 +11,9 @@ from pm01.sources import G1_REV
 SHA = "39b553e197f62f077975ba38512bc04781a3fc37c2af7c6756e04629f760edea"
 
 
+GAITS = {"idle": 0, "slow_walk": 1, "walk": 2, "run": 3, "squat": 4, "kneel_both": 5, "kneel": 6, "crawl": 8}
+
+
 class Planner:
     def __init__(self, path=None):
         import onnxruntime as ort
@@ -26,7 +29,7 @@ class Planner:
         opt.inter_op_num_threads = 1
         self.session = ort.InferenceSession(str(path), opt, providers=["CPUExecutionProvider"])
 
-    def predict(self, context, speed, heading, facing, seed):
+    def predict(self, context, speed, heading, facing, seed, *, gait=None, height=None):
         context = np.asarray(context, dtype="f")
         if (
             context.shape != (4, 36)
@@ -40,13 +43,19 @@ class Planner:
             return np.array([[np.cos(angle), np.sin(angle), 0]], dtype="f")
 
         mode = 0 if speed == 0 else 2 if speed < 1.8 else 3
+        if gait is not None:
+            if gait not in GAITS:
+                raise ValueError("Unknown planner gait")
+            mode = GAITS[gait]
+        if height is not None and (mode not in (4, 5, 6, 8) or not np.isfinite(height) or not .2 <= height <= .8):
+            raise ValueError("Choose 0.2–0.8 m height for squat, kneel or crawl")
         inputs = dict(
             context_mujoco_qpos=context[None],
             target_vel=np.array([speed], "f"),
             mode=np.array([mode], "int64"),
             movement_direction=direction(heading),
             facing_direction=direction(facing),
-            height=np.array([-1.0], "f"),
+            height=np.array([-1.0 if height is None else height], "f"),
             random_seed=np.array([seed], "int64"),
             has_specific_target=np.zeros((1, 1), "int64"),
             specific_target_positions=np.zeros((1, 4, 3), "f"),
@@ -60,7 +69,7 @@ class Planner:
         return poses[0, :n].copy()
 
 
-def generate(planner, context, commands, seed):
+def generate(planner, context, commands, seed, *, gait=None, height=None):
     """Roll the learned 30 Hz planner forward. Commands are (seconds, speed, heading, facing)."""
     parts = []
     for seconds, speed, heading, facing in commands:
@@ -68,7 +77,7 @@ def generate(planner, context, commands, seed):
         if remaining < 1:
             raise ValueError("Each command must cover at least one planner frame")
         while remaining:
-            poses = planner.predict(context, speed, heading, facing, seed)
+            poses = planner.predict(context, speed, heading, facing, seed, gait=gait, height=height)
             seed += 1
             # Upstream includes the four supplied context frames at the head of its prediction.
             take = min(remaining, len(poses) - 4, 15)
@@ -110,8 +119,9 @@ class PlannedReference:
     def build(self, context, desired, root_xy, seed):
         from pm01.plant import control_reference
 
-        speed, heading = desired
-        segment = generate(self.planner, context, [(1.4, speed, heading, heading)], seed)
+        speed, heading = desired[:2]
+        facing = desired[2] if len(desired) > 2 else heading
+        segment = generate(self.planner, context, [(1.4, speed, heading, facing)], seed)
         motion, report = self.retarget.convert(segment)
         motion["root_trans_offset"][:, :2] += root_xy - motion["root_trans_offset"][0, :2]
         return segment, control_reference(motion, self.joint_indices), report["accepted"]

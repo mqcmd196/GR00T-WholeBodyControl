@@ -30,7 +30,7 @@ def full_body_agent(row, n):
     with tempfile.TemporaryDirectory() as tmp:
         recording = Path(tmp) / "pose_000000.npz"
         np.savez(recording, smpl_joints=local, body_quat_w=quat, frame_index=np.arange(len(local)))
-        windows = list(buffered_packets(pose_frames(recording)))
+        windows = list(buffered_packets(pose_frames(recording), getattr(args, "smpl_lookahead", 9)))
     np.testing.assert_array_equal(np.stack([p["local_joints"][0] for p in windows]), local)
     packets = {k: np.stack([p[k] for p in windows]) for k in ("local_joints", "root_wxyz")}
     return Replay(smpl, "smpl_stream", packets)
@@ -49,7 +49,14 @@ def evaluate(row):
         if len(q) < n - 2 or (n != 500 and abs(len(q) - n) > 2):
             raise ValueError("Unpaired source " + row["key"])
         xyz, rotations = tracker_recording(q[:n], g, ankles=getattr(tracker, "ankles", False))
-        replay = ReferenceReplay(actor, tracker, xyz, rotations)
+        valid = None
+        if getattr(args, "ankle_dropout", False):
+            if not getattr(tracker, "ankles", False):
+                raise ValueError("Ankle dropout requires five-point weights")
+            valid = np.ones((len(xyz), 2), dtype=bool)
+            for side, start in enumerate((len(xyz) // 4, len(xyz) // 2)):
+                valid[start : start + 20, side] = False
+        replay = ReferenceReplay(actor, tracker, xyz, rotations, ankle_valid=valid)
     else:
         replay = full_body_agent(row, n)
     nominal = sdk.kd.copy()
@@ -120,7 +127,8 @@ def run(a):
         raise ValueError("No paired inputs available")
     metadata = dict(
         split=a.split,
-        buffer_ms=180,
+        ankle_dropout=getattr(a, "ankle_dropout", False),
+        buffer_ms=int(tracker.offsets[-1]) * 20 if a.tracker else 20 * getattr(a, "smpl_lookahead", 9),
         policy_sha256=digest(a.policy),
         input_weights_sha256=digest(a.tracker or a.smpl),
         plan_sha256=digest(a.plan),
@@ -170,6 +178,10 @@ if __name__ == "__main__":
     mode.add_argument("--smpl", type=Path)
     mode.add_argument("--tracker", type=Path)
     p.add_argument("--split", choices=("development", "confirmation", "recordings"), required=True)
+    p.add_argument("--smpl-lookahead", type=int, choices=range(10), default=9)
+    p.add_argument(
+        "--ankle-dropout", action="store_true", help="Drop the left ankle at 25% and right at 50% for 0.4 s each"
+    )
     p.add_argument("--workers", type=int, default=2)
     a = p.parse_args()
     if (

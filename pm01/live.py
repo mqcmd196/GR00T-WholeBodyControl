@@ -91,7 +91,7 @@ def play(args, output, lines=None):
         if buffered_smpl:
             from pm01.smpl_stream import buffered_packets
 
-            packets = buffered_packets(packets)
+            packets = buffered_packets(packets, getattr(args, "smpl_lookahead", 9))
         if tracker_fit is not None:
             packets = buffer_trackers(
                 packets, args.tracker_scale,
@@ -230,6 +230,7 @@ def play(args, output, lines=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--work", type=Path, required=True)
+    p.add_argument("--smpl-lookahead", type=int, choices=range(10), default=9, help="Future frames in buffered SMPL mode at 50 Hz")
     p.add_argument("--sdk", type=Path)
     p.add_argument(
         "--realtime",

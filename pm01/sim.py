@@ -79,7 +79,7 @@ def run(args):
         if args.csv:
             context = load_csv(args.csv, names)[0][[0, 2, 3, 5]]
         commands = args.command or [(10.0, 2.2, 0.0, 0.0)]
-        trajectory = generate(Planner(args.planner), context, commands, args.seed)
+        trajectory = generate(Planner(args.planner), context, commands, args.seed, gait=getattr(args, "planner_gait", None), height=getattr(args, "planner_height", None))
         item, quality = Retargeter().convert(trajectory)
         key = "planned"
     else:
@@ -155,6 +155,7 @@ def run(args):
                     record_flight=native,
                     flight_start=entry_frames + 150,
                     record_root=native,
+                    record_posture=args.mode == "planner",
                 )
             if native:
                 xy = np.asarray(result.pop("root_xy_m"))
@@ -168,6 +169,8 @@ def run(args):
             v = np.asarray(result.pop("velocity_xy_m_s"))
             result.update(mean_velocity_xy_m_s=v.mean(axis=0).tolist())
             if args.mode == "planner":
+                facing_delta = result["final_mean_facing_rad"] - commands[-1][3]
+                result["final_facing_error_deg"] = float(np.rad2deg(np.angle(np.exp(1j * facing_delta))))
                 run = np.array([np.cos(commands[-1][2]), np.sin(commands[-1][2])])
                 measured = v[entry_frames:]
                 if turn is None:
@@ -229,6 +232,8 @@ def run(args):
     if args.mode == "planner":
         report.update(
             commands=commands,
+            planner_gait=getattr(args, "planner_gait", None),
+            planner_height=getattr(args, "planner_height", None),
             reference_horizontal_median_m_s=float(
                 np.median(
                     np.linalg.norm(np.diff(item["root_trans_offset"][:, :2], axis=0) * 50, axis=1)
@@ -258,6 +263,8 @@ def main():
     p.add_argument("--packet", type=Path)
     p.add_argument("--adapter", type=Path)
     p.add_argument("--planner", type=Path)
+    p.add_argument("--planner-gait", choices=("idle", "slow_walk", "walk", "run", "squat", "kneel_both", "kneel", "crawl"))
+    p.add_argument("--planner-height", type=float, help="G1 planner height in metres for squat, kneel or crawl")
     p.add_argument(
         "--course-calibration", type=Path, help="Align a packed run to the measured forward course"
     )
@@ -307,6 +314,8 @@ def main():
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
+    if (args.planner_gait or args.planner_height is not None) and (args.mode != "planner" or args.native_gait or args.run_reference):
+        p.error("Planner gait and height apply to the released planner in planner mode")
     if bool(args.native_gait) != bool(args.native_prior):
         p.error("--native-gait and --native-prior are used together")
     if args.course_calibration and (not args.run_reference or args.track_course):

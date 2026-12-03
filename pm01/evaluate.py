@@ -3,6 +3,7 @@
 from collections import deque, defaultdict
 from pathlib import Path
 import tempfile
+import time
 from unittest.mock import patch
 import joblib
 import mujoco
@@ -376,6 +377,8 @@ def simulate(
     flight_start=150,
     record_arms=False,
     reference_for_tick=None,
+    measure_tick=False,
+    record_posture=False,
 ):
     terms = cfg.manager_env.terminations
     assert (
@@ -391,8 +394,12 @@ def simulate(
     failure = None
     flight = []
     arm_errors = []
+    posture = deque(maxlen=100)
     floor = sdk.m.geom("floor").id
+    tick_times = []
     for t in range(len(ref["root_pos_w"][:steps])):
+        if measure_tick:
+            started = time.perf_counter()
         if reference_for_tick is not None:
             ref = reference_for_tick(t)
         z = ref["root_pos_w"][t, 2]
@@ -406,6 +413,9 @@ def simulate(
         )
         assert np.isfinite(previous).all()
         advance(sdk, data, previous, fifo)
+        if record_posture:
+            axes = data.xmat[sdk.base]
+            posture.append((float(data.xpos[sdk.base, 2]), float(np.arctan2(axes[3], axes[0]))))
         if record_root:
             root_xy.append(data.qpos[:2].copy())
         speeds.append(data.qvel[:2].copy())
@@ -431,6 +441,8 @@ def simulate(
             low = params.get("threshold_adaptive", False) and ema < params.root_height_threshold
             if error > (params.down_threshold if low else params.threshold):
                 reasons.append(name)
+        if measure_tick:
+            tick_times.append(time.perf_counter() - started)
         if reasons:
             bodies = set()
             for contact in data.contact:
@@ -452,6 +464,13 @@ def simulate(
         survival_s=(t + 1) * 0.02,
         first_failure=failure,
     )
+    if record_posture:
+        heights, yaws = np.asarray(posture).T
+        result["final_mean_root_height_m"] = float(heights.mean())
+        result["final_mean_facing_rad"] = float(np.angle(np.exp(1j * yaws).mean()))
+        result["posture_window_s"] = len(posture) / 50
+    if measure_tick:
+        result["control_wall_s"] = tick_times
     if record_arms:
         result["distal_arm_squared_error_m2"] = arm_errors
     if record_flight:

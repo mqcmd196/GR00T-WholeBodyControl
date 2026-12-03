@@ -10,7 +10,6 @@ from omegaconf import OmegaConf
 from scipy.spatial.transform import Rotation, Slerp
 import torch
 
-from pm01.bones_retarget import VertexFloorLimit
 from pm01.evaluate import (
     OfficialStand,
     SDKWalk,
@@ -39,7 +38,10 @@ def slowdown_bias(report, signatures):
             "97a3d451993df799b3f730c97fb4e70e783a825b722e118fb6edc64f74b3a611",
             "74833f1a42d394628de890dcb2d0ef638e1a4c60a5189a7f4f6811bdf1eb14a2",
         )
-        if tuple(signatures[key] for key in ("policy_sha256", "reference_sha256", "calibration_sha256")) != validated:
+        if (
+            tuple(signatures[key] for key in ("policy_sha256", "reference_sha256", "calibration_sha256"))
+            != validated
+        ):
             raise ValueError("A new controller/reference requires its training slowdown calibration report")
         return SLOW_BIAS
     data = read(report)
@@ -82,7 +84,7 @@ def validate(commands):
     return c
 
 
-def motion(source, commands, n, audit, *, limit_turn=True, bank_turn=False, slow_bias=SLOW_BIAS):
+def motion(source, commands, n, audit, *, limit_turn=True, bank_turn=False, slow_bias=SLOW_BIAS, start_frame=0):
     # Each prefix holds the last received target. No time or value of a subsequent command is required.
     onset = np.r_[0, np.rint(np.cumsum(commands[:-1, 0]) * 50).astype(int)]
     t = np.arange(n)
@@ -94,7 +96,7 @@ def motion(source, commands, n, audit, *, limit_turn=True, bank_turn=False, slow
         alpha = np.clip((t[start:] - start) / 150, 0, 1)
         alpha *= alpha * (3 - 2 * alpha)
         speed[start:] = speed[start] * (1 - alpha) + v * alpha
-        angle = np.deg2rad(deg) - turn[start]
+        angle = np.angle(np.exp(1j * (np.deg2rad(deg) - turn[start])))
         # The validated 30-degree turn over 3 s peaks at 15 degrees/s.
         # Cap larger course changes at that yaw rate, using only the incoming target.
         ramp = max(150, abs(np.rad2deg(angle)) * 5) if limit_turn else 150
@@ -115,6 +117,16 @@ def motion(source, commands, n, audit, *, limit_turn=True, bank_turn=False, slow
     if np.max(local_phase) >= len(axis):
         raise ValueError("Insufficient source horizon")
 
+    if not 0 <= start_frame < n:
+        raise ValueError("Invalid forecast origin")
+    # A rolling control window needs only relative XY displacements. Re-anchor each
+    # slice locally, retaining the true stride phase and turn derivative at its start.
+    previous_turn = turn[max(0, start_frame - 1)]
+    local_phase = local_phase[start_frame:]
+    turn = turn[start_frame:]
+    speed = speed[start_frame:]
+    restart = [s - start_frame for s in restart if s > start_frame]
+
     def interp(a):
         return np.stack([np.interp(local_phase, axis, col) for col in a.T], axis=1)
 
@@ -124,22 +136,22 @@ def motion(source, commands, n, audit, *, limit_turn=True, bank_turn=False, slow
     for start in restart:
         if 0 < start < n:
             root[start:, :2] += root[start - 1, :2] - root[start, :2]
-    orientation = Slerp(axis, Rotation.from_quat(source["root_rot"], scalar_first=True))(local_phase)
+    lo = max(0, min(len(axis) - 2, int(np.floor(local_phase.min()))))
+    hi = max(lo + 2, min(len(axis), int(np.ceil(local_phase.max())) + 1))
+    orientation = Slerp(axis[lo:hi], Rotation.from_quat(source["root_rot"][lo:hi], scalar_first=True))(local_phase)
     weight = np.clip(speed / 1.4, 0, 1)
     moving = weight < 1
     if moving.any():
         q[moving] = q[moving] * weight[moving, None] + source["dof"][0] * (1 - weight[moving, None])
         # Interpolate only pitch and roll towards the standing launch posture, preserving course.
-        rel = orientation[0].inv() * orientation[moving]
+        initial = Rotation.from_quat(source["root_rot"][0], scalar_first=True)
+        rel = initial.inv() * orientation[moving]
         quat = orientation.as_quat()
-        quat[moving] = (orientation[0] * Rotation.from_rotvec(rel.as_rotvec() * weight[moving, None])).as_quat()
+        quat[moving] = (initial * Rotation.from_rotvec(rel.as_rotvec() * weight[moving, None])).as_quat()
         orientation = Rotation.from_quat(quat)
-        floor = VertexFloorLimit(audit.model, audit)
-        for i in np.flatnonzero(moving):
-            audit.data.qpos[:] = np.r_[root[i], orientation[i].as_quat(scalar_first=True), q[i]]
-            mujoco.mj_forward(audit.model, audit.data)
-            gap = floor.minimum(audit.data)
-            root[i, 2] -= gap * (1 - weight[i]) if gap > 0 else gap
+        poses = np.column_stack([root[moving], orientation[moving].as_quat(scalar_first=True), q[moving]])
+        gap = audit.floor_heights(poses).min(axis=1)
+        root[moving, 2] -= np.where(gap > 0, gap * (1 - weight[moving]), gap)
     pose = np.concatenate([orientation.as_rotvec()[:, None], q[:, :, None] * audit.model.jnt_axis[1:]], axis=1)
     item = dict(
         fps=50,
@@ -154,7 +166,7 @@ def motion(source, commands, n, audit, *, limit_turn=True, bank_turn=False, slow
     if bank_turn:
         # A curved path needs inward acceleration. Tilt around the ground projection
         # and clear the actual sole mesh at stance; preserve the source airborne gap.
-        yaw_rate = np.diff(turn, prepend=turn[0]) * 50
+        yaw_rate = np.diff(turn, prepend=previous_turn) * 50
         bank = -np.arctan2(speed * yaw_rate, 9.81)
         ids = np.flatnonzero(np.abs(bank) > 1e-8)
         if len(ids):
@@ -165,16 +177,11 @@ def motion(source, commands, n, audit, *, limit_turn=True, bank_turn=False, slow
             rotation = Rotation.from_rotvec(axes * bank[ids, None])
             new = rotation * Rotation.from_quat(quat[ids], scalar_first=True)
             shifted = rotation.apply(np.column_stack([np.zeros((len(ids), 2)), root[ids, 2]]))
-            floor = VertexFloorLimit(audit.model, audit)
-            for j, i in enumerate(ids):
-                audit.data.qpos[:] = np.r_[root[i], quat[i], q[i]]
-                mujoco.mj_forward(audit.model, audit.data)
-                old = floor.minimum(audit.data)
-                root[i, :2] += shifted[j, :2]
-                quat[i] = new[j].as_quat(scalar_first=True)
-                audit.data.qpos[:] = np.r_[root[i], quat[i], q[i]]
-                mujoco.mj_forward(audit.model, audit.data)
-                root[i, 2] += old - floor.minimum(audit.data)
+            old = audit.floor_heights(np.column_stack([root[ids], quat[ids], q[ids]])).min(axis=1)
+            root[ids, :2] += shifted[:, :2]
+            quat[ids] = new.as_quat(scalar_first=True)
+            bottom = audit.floor_heights(np.column_stack([root[ids], quat[ids], q[ids]])).min(axis=1)
+            root[ids, 2] += old - bottom
             turned["pose_aa"][ids, 0] = new.as_rotvec()
     return turned
 

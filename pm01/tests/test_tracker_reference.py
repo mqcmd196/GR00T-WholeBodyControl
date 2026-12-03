@@ -22,17 +22,13 @@ def test_stream_matches_training_at_start_and_eof(length):
     emitted = list(buffered_packets(packets))
     assert len(emitted) == length
     if length:
-        assert [p["latest_input_frame"] for p in emitted] == [
-            min(length - 1, i + 9) for i in range(length)
-        ]
+        assert [p["latest_input_frame"] for p in emitted] == [min(length - 1, i + 9) for i in range(length)]
         np.testing.assert_allclose(
             [p["tracker_features"] for p in emitted],
             features(np.stack(positions), np.stack(rotations)),
             atol=2e-6,
         )
-        np.testing.assert_allclose(
-            [p["tracker_yaw"] for p in emitted], head_yaw(np.stack(rotations)[:, 2])
-        )
+        np.testing.assert_allclose([p["tracker_yaw"] for p in emitted], head_yaw(np.stack(rotations)[:, 2]))
 
 
 def test_reference_command_preserves_robot_token_layout_and_world_heading():
@@ -52,9 +48,7 @@ def test_reference_command_preserves_robot_token_layout_and_world_heading():
         assert obs["actor_obs"] is prop
         return obs["tokenizer"]
 
-    token = ReferenceFit().command(
-        torch.from_numpy(p), yaw, robot.as_quat(scalar_first=True), prop, echo
-    )
+    token = ReferenceFit().command(torch.from_numpy(p), yaw, robot.as_quat(scalar_first=True), prop, echo)
     expected = np.r_[
         1.0,
         p[:, :24].ravel(),
@@ -84,3 +78,29 @@ def test_extended_sensor_stream_matches_offline_and_rejects_wrong_sensor_count(a
     assert a[100]["latest_input_frame"] == 109
     with pytest.raises(ValueError, match="tracker count"):
         list(buffered_packets(packets, ankles=not ankles))
+
+
+@pytest.mark.parametrize("preview", [0, 3, 9])
+def test_invalid_ankle_packets_match_dropout_training_and_recover(preview):
+    from pm01.headset import HISTORY
+
+    rng = np.random.default_rng(4321)
+    n = 100
+    xyz = rng.normal(size=(n, 5, 3))
+    quat = Rotation.random(n * 5, random_state=rng).as_quat().reshape(n, 5, 4)
+    valid = np.ones((n, 2), dtype=bool)
+    valid[12:32, 0] = False
+    valid[38:58, 1] = False
+    packets = []
+    for i in range(n):
+        positions = TO_ROBOT.inv().apply(xyz[i])
+        rotations = (TO_ROBOT.inv() * Rotation.from_quat(quat[i]) * TO_ROBOT).as_quat()
+        positions[3:][~valid[i]] = np.nan
+        rotations[3:][~valid[i]] = 0
+        packets.append(dict(frame=i, openxr_position=positions, openxr_xyzw=rotations, ankle_valid=valid[i]))
+    offsets = HISTORY + preview
+    emitted = list(buffered_packets(packets, ankles=True, offsets=offsets))
+    assert [row["latest_input_frame"] for row in emitted] == list(np.minimum(np.arange(n) + preview, n - 1))
+    result = np.stack([row["tracker_features"] for row in emitted])
+    np.testing.assert_allclose(result, features(xyz, quat, offsets, valid), atol=3e-5)
+    np.testing.assert_allclose(result[-1], features(xyz, quat, offsets)[-1], atol=3e-5)

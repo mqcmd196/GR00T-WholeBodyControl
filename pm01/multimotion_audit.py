@@ -21,9 +21,7 @@ class MotionAudit:
             "geom",
             {"name": "audit_floor", "type": "plane", "size": "20 20 .1"},
         )
-        self.model = m = mujoco.MjModel.from_xml_string(
-            ET.tostring(xml.getroot(), encoding="unicode")
-        )
+        self.model = m = mujoco.MjModel.from_xml_string(ET.tostring(xml.getroot(), encoding="unicode"))
         self.data = mujoco.MjData(m)
         self.vertices = {}
         self.primitives = []
@@ -36,9 +34,7 @@ class MotionAudit:
                 continue
             mesh = m.geom_dataid[g]
             assert m.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH
-            v = m.mesh_vert[
-                m.mesh_vertadr[mesh] : m.mesh_vertadr[mesh] + m.mesh_vertnum[mesh]
-            ].astype(float)
+            v = m.mesh_vert[m.mesh_vertadr[mesh] : m.mesh_vertadr[mesh] + m.mesh_vertnum[mesh]].astype(float)
             self.vertices[g] = v[ConvexHull(v).vertices]
         self.feet = [
             next(g for g in self.vertices if m.geom_bodyid[g] == m.body("LINK_ANKLE_ROLL_" + s).id)
@@ -52,6 +48,40 @@ class MotionAudit:
         }
         self.velocity_limits = np.array([limits[m.joint(i + 1).name] for i in range(24)])
 
+    def floor_heights(self, poses, contacts=None):
+        """Exact support heights over a batch of poses on the original collision geometry."""
+        m, d = self.model, self.data
+        low = np.full((len(poses), m.ngeom), np.inf)
+        rows = np.empty((len(poses), m.ngeom, 3))
+        z = np.empty(low.shape)
+        for f, pose in enumerate(poses):
+            d.qpos[:] = pose
+            if contacts is None:
+                mujoco.mj_kinematics(m, d)
+            else:
+                mujoco.mj_fwdPosition(m, d)
+                for c in d.contact:
+                    if c.dist < -0.001:
+                        pair = " / ".join(sorted(m.body(m.geom_bodyid[g]).name or "world" for g in c.geom))
+                        contacts[pair].append((f, float(c.dist)))
+            rows[f] = d.geom_xmat[:, 6:9]
+            z[f] = d.geom_xpos[:, 2]
+        for g, v in self.vertices.items():
+            low[:, g] = z[:, g] + (rows[:, g] @ v.T).min(axis=1)
+        for g in self.primitives:
+            row, size, kind = rows[:, g], m.geom_size[g], m.geom_type[g]
+            support = (
+                size[0]
+                if kind == 2
+                else (
+                    abs(row) @ size
+                    if kind == 6
+                    else size[0] * np.linalg.norm(row[:, :2], axis=1) + size[1] * abs(row[:, 2])
+                )
+            )
+            low[:, g] = z[:, g] - support
+        return low
+
     def check(self, item):
         m, d = self.model, self.data
         q = np.concatenate([item["root_trans_offset"], item["root_rot"], item["dof"]], axis=1)
@@ -61,41 +91,13 @@ class MotionAudit:
             old = np.arange(len(q)) / item["fps"]
             times = np.arange(0, old[-1], 0.02)
             poses = np.stack([np.interp(times, old, q[:, j]) for j in range(q.shape[1])], axis=-1)
-            poses[:, 3:7] = Slerp(old, Rotation.from_quat(q[:, 3:7], scalar_first=True))(
-                times
-            ).as_quat(scalar_first=True)
+            poses[:, 3:7] = Slerp(old, Rotation.from_quat(q[:, 3:7], scalar_first=True))(times).as_quat(
+                scalar_first=True
+            )
         contacts = defaultdict(list)
-        foot = []
-        bottom = []
-        for f, p in enumerate(poses):
-            d.qpos[:] = p
-            mujoco.mj_forward(m, d)
-            lows = {
-                g: float((v @ d.geom_xmat[g].reshape(3, 3)[2, :] + d.geom_xpos[g, 2]).min())
-                for g, v in self.vertices.items()
-            }
-            for g in self.primitives:
-                row = d.geom_xmat[g].reshape(3, 3)[2, :]
-                size = m.geom_size[g]
-                kind = int(m.geom_type[g])
-                support = (
-                    size[0]
-                    if kind == 2
-                    else np.abs(row) @ size
-                    if kind == 6
-                    else size[0] * np.linalg.norm(row[:2]) + size[1] * abs(row[2])
-                )
-                lows[g] = float(d.geom_xpos[g, 2] - support)
-            foot.append([lows[g] for g in self.feet])
-            bottom.append(min(lows.values()))
-            for c in d.contact:
-                if c.dist < -0.001:
-                    pair = " / ".join(
-                        sorted(m.body(m.geom_bodyid[g]).name or "world" for g in c.geom)
-                    )
-                    contacts[pair].append((f, float(c.dist)))
-        foot = np.array(foot)
-        bottom = np.array(bottom)
+        low = self.floor_heights(poses, contacts)
+        bottom = low.min(axis=1)
+        foot = low[:, self.feet]
         velocity = np.diff(poses[:, 7:], axis=0) * 50
         limits = m.jnt_range[1:]
         mid = limits.mean(axis=1)
@@ -112,9 +114,7 @@ class MotionAudit:
         for v in hovering:
             run = run + 1 if v else 0
             longest = max(longest, run)
-        geometric = bool(
-            not contacts and clamp.max() < 0.001 and ratio <= 1 and foot.min() >= -0.001
-        )
+        geometric = bool(not contacts and clamp.max() < 0.001 and ratio <= 1 and foot.min() >= -0.001)
         reasons = []
         if contacts:
             reasons.append("penetration_over_1mm")
@@ -141,7 +141,6 @@ class MotionAudit:
             all_body_over_4cm_fraction=float((bottom > 0.04).mean()),
             longest_stationary_airborne_s=longest * 0.02,
             penetrations={
-                p: dict(frames=len(v), min_distance_m=min(d for _, d in v))
-                for p, v in contacts.items()
+                p: dict(frames=len(v), min_distance_m=min(d for _, d in v)) for p, v in contacts.items()
             },
         )
