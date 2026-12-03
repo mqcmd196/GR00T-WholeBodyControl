@@ -205,3 +205,131 @@ def test_physical_tracker_policy_gets_only_inferred_target_and_measured_state(mo
     assert actual["tokenizer"][0, 0, 1] == 3
     obj.t = 4
     assert torch.equal(actual["tokenizer"], obj.obs()["tokenizer"])
+
+
+def test_reconnected_ankles_match_explicit_validity_packets():
+    from pm01.headset import HISTORY
+
+    n = 62
+    rng = np.random.default_rng(533)
+    xyz = rng.normal(size=(n, 5, 3))
+    quat = Rotation.random(n * 5, random_state=rng).as_quat().reshape(n, 5, 4)
+    full, variable = [], []
+    for t in range(n):
+        missing = 9 <= t < 42
+        frame = dict(frame=t, openxr_position=xyz[t], openxr_xyzw=quat[t])
+        full.append(dict(frame, ankle_valid=[not missing] * 2))
+        width = 3 if missing else 5
+        variable.append(dict(frame=t, openxr_position=xyz[t, :width], openxr_xyzw=quat[t, :width]))
+    opt = dict(ankles=True, offsets=HISTORY + 3)
+    expected = list(buffered_packets(full, **opt))
+    actual = list(buffered_packets(variable, allow_ankle_disconnect=True, **opt))
+    for x, y in zip(expected, actual, strict=True):
+        np.testing.assert_array_equal(x["tracker_features"], y["tracker_features"])
+        assert x["latest_input_frame"] == y["latest_input_frame"]
+    variable[9]["ankle_valid"] = [True, False]
+    with pytest.raises(ValueError, match="cannot mark an ankle"):
+        list(buffered_packets(variable, allow_ankle_disconnect=True, **opt))
+
+
+def test_ankle_fallback_uses_only_missing_paired_orientations_and_head_and_hands():
+    import torch
+
+    from pm01.headset_reference import AnkleFallback, ReferenceFit
+
+    class Estimate(torch.nn.Module):
+        command = staticmethod(ReferenceFit.command)
+
+        def __init__(self, ankles):
+            super().__init__()
+            self.ankles = ankles
+            self.offsets = np.arange(-24, 4, 3)
+
+        def forward(self, x):
+            assert x.shape[1] == len(self.offsets) * (49 if self.ankles else 31)
+            return x[:, :1] + (0 if self.ankles else 8)
+
+    model = AnkleFallback(Estimate(True), Estimate(False))
+    x = torch.ones(4, 10, 49)
+    x[:, :, 0] = 7
+    x[1, -4:, 37:43] = 0  # Only the left ankle is absent.
+    x[2, -2:, 37:] = 0
+    x[3, -4:, 37:] = 0
+    expected = torch.tensor([[7.0], [7.0], [11.0], [15.0]])
+    torch.testing.assert_close(model(x.flatten(1)), expected)
+
+
+def test_completed_ankles_fill_only_simultaneously_missing_samples(monkeypatch, tmp_path):
+    import os
+
+    import torch
+
+    monkeypatch.setenv("PM01_WORK", os.environ.get("PM01_WORK", str(tmp_path)))
+    from pm01.ankle_completion import CompletedAnkles
+    from pm01.headset_reference import ReferenceFit
+
+    parent = ReferenceFit(490)
+    parent.offsets = np.arange(-24, 4, 3)
+    estimate = torch.tensor([0.1, 0.4, 0.7, -0.1, -0.4, 0.4] + [2, 0.4, 0, 2, 0, 0] * 2)
+    state = dict(
+        center=torch.zeros(310),
+        scale=torch.ones(310),
+        projection=torch.zeros(310, 2),
+        phase=torch.zeros(2),
+        weights=torch.zeros(312, 180),
+        bias=estimate.repeat(10),
+    )
+    model = CompletedAnkles(parent, state)
+    x = torch.ones(2, 10, 49)
+    x[0, 3:8, 31:] = 0
+    x[1, :, 31:34] = 0
+    x[1, :, 37:43] = 0
+    result = model.sensors(x.flatten(1)).reshape_as(x)
+    torch.testing.assert_close(result[1], x[1], rtol=0, atol=0)
+    torch.testing.assert_close(result[0, :, :31], x[0, :, :31], rtol=0, atol=0)
+    torch.testing.assert_close(result[0, [0, 1, 2, 8, 9]], x[0, [0, 1, 2, 8, 9]], rtol=0, atol=0)
+    torch.testing.assert_close(result[0, 3:8, 31:37], estimate[:6].expand(5, -1))
+    axes = result[0, 3:8, 37:].reshape(5, 2, 3, 2)
+    torch.testing.assert_close(axes.mT @ axes, torch.eye(2).expand(5, 2, 2, 2))
+
+
+def test_ankle_report_matches_both_feet_only_during_shared_outage(monkeypatch, tmp_path):
+    import os
+
+    monkeypatch.setenv("PM01_WORK", os.environ.get("PM01_WORK", str(tmp_path)))
+    from pm01.ankle_tracking_report import compare
+
+    def panel(frames):
+        errors = np.zeros((frames, 2))
+        errors[50:150] = [1, 4]
+        case = dict(
+            clip="walk",
+            damping="sdk",
+            delay_ms=20,
+            duration_s=4,
+            survival_s=frames / 50,
+            ankle_squared_error_m2=errors,
+            ankle_world_height_error_m=np.sqrt(errors),
+        )
+        return dict(
+            cases=[case],
+            summary=dict(completed=int(frames == 200), conditions=1),
+            policy_sha256="actor",
+            input_weights_sha256="tracker",
+            plan_sha256="plan",
+            input="five",
+            split="development",
+            ankle_dropout=False,
+            simultaneous_ankle_dropout_frames=100,
+            measure_ankles=True,
+        )
+
+    original, candidate = panel(200), panel(160)
+    result = compare(original, candidate)["paired"]
+    assert result["missing"]["measured_feet_frames"] == 200
+    assert result["missing"]["short_position_cm"] == pytest.approx(100 * np.sqrt(2.5))
+    assert result["restored"]["measured_feet_frames"] == 20
+    assert result["restored"]["short_position_cm"] == 0
+    del candidate["simultaneous_ankle_dropout_frames"]
+    with pytest.raises(ValueError, match="same bilateral outage"):
+        compare(original, candidate)

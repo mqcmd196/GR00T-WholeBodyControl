@@ -57,12 +57,17 @@ def evaluate(row):
             raise ValueError("Unpaired source " + row["key"])
         xyz, rotations = tracker_recording(q[:n], g, ankles=getattr(tracker, "ankles", False))
         valid = None
-        if getattr(args, "ankle_dropout", False):
+        bilateral = getattr(args, "both_ankles_dropout", False)
+        if getattr(args, "ankle_dropout", False) or bilateral:
             if not getattr(tracker, "ankles", False):
                 raise ValueError("Ankle dropout requires five-point weights")
             valid = np.ones((len(xyz), 2), dtype=bool)
-            for side, start in enumerate((len(xyz) // 4, len(xyz) // 2)):
-                valid[start : start + 20, side] = False
+            if bilateral:
+                start = len(xyz) // 4
+                valid[start : start + 100] = False
+            else:
+                for side, start in enumerate((len(xyz) // 4, len(xyz) // 2)):
+                    valid[start : start + 20, side] = False
         replay_cls = ReferenceReplay
         options = {}
         if getattr(args, "recorded_channels", None):
@@ -95,7 +100,11 @@ def evaluate(row):
                 record_arms=True,
                 record_ankles=getattr(args, "measure_ankles", False),
             )
-            result.pop("velocity_xy_m_s")
+            physical_frames = len(result.pop("velocity_xy_m_s"))
+            if args.tracker and bilateral:
+                missing = ~valid.all(axis=1)
+                result["bilateral_missing_frames"] = int(missing[:physical_frames].sum())
+                result["frames_after_reconnection"] = max(0, physical_frames - (start + 100))
             cases.append(
                 dict(
                     clip=row["key"],
@@ -133,6 +142,10 @@ def run(a):
     ).joint_override_converter_param.damping_clamp
     if a.tracker:
         tracker = load(a.tracker)
+        if getattr(a, "three_point_fallback", None):
+            from pm01.headset_reference import AnkleFallback
+
+            tracker = AnkleFallback(tracker, load(a.three_point_fallback)).eval()
     else:
         state = torch.load(a.smpl, map_location="cpu", weights_only=True)
         if state["controller"] != digest(a.policy) or state["mode"] != "smpl":
@@ -183,6 +196,10 @@ def run(a):
     if pico_model is not None:
         metadata["pico_forecast_sha256"] = digest(a.pico_forecast)
         metadata["pico_adaptive"] = getattr(a, "pico_adaptive", False)
+    if getattr(a, "both_ankles_dropout", False):
+        metadata["simultaneous_ankle_dropout_frames"] = 100
+    if getattr(a, "three_point_fallback", None):
+        metadata["three_point_fallback_sha256"] = digest(a.three_point_fallback)
     if getattr(a, "recorded_channels", None):
         metadata["diagnostic_recorded_channels"] = a.recorded_channels
     if getattr(a, "measure_ankles", False):
@@ -193,9 +210,7 @@ def run(a):
     cases = []
     if partial.exists():
         previous = read(partial)
-        if previous.get("diagnostic_recorded_channels") != metadata.get("diagnostic_recorded_channels") or any(
-            previous.get(k) != v for k, v in metadata.items()
-        ):
+        if {k: v for k, v in previous.items() if k != "cases"} != metadata:
             raise ValueError("Partial results do not match the current experiment")
         cases = previous["cases"]
         completed = {r["clip"] for r in cases}
@@ -244,9 +259,14 @@ if __name__ == "__main__":
     )
     p.add_argument("--pico-forecast", type=Path, help="Learned 60 ms local-joint PICO prediction")
     p.add_argument("--smpl-lookahead", type=int, choices=range(10), default=9)
-    p.add_argument(
+    outages = p.add_mutually_exclusive_group()
+    outages.add_argument(
         "--ankle-dropout", action="store_true", help="Drop the left ankle at 25% and right at 50% for 0.4 s each"
     )
+    outages.add_argument(
+        "--both-ankles-dropout", action="store_true", help="Drop both ankles for 2 s at 25% of each recording"
+    )
+    p.add_argument("--three-point-fallback", type=Path, help="Head-and-hands weights with matching sensor offsets")
     p.add_argument("--workers", type=int, default=2)
     p.add_argument(
         "--recorded-channels",
@@ -259,6 +279,8 @@ if __name__ == "__main__":
         help="Hold only recently stationary ankles in world space during brief outages",
     )
     a = p.parse_args()
+    if (a.both_ankles_dropout or a.three_point_fallback) and not a.tracker:
+        p.error("Bilateral dropout and fallback require the five-point tracker input")
     if a.recorded_channels and not a.tracker:
         p.error("Recorded reference channel comparisons require tracker input")
     if a.pico_adaptive and not a.pico_forecast:

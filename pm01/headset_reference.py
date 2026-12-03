@@ -89,10 +89,14 @@ def head_yaw(quat):
     return np.arctan2(direction[..., 1], direction[..., 0])
 
 
-def buffered_packets(packets, scale=1.0, *, ankles=False, offsets=OFFSETS, hold_planted=False):
+def buffered_packets(
+    packets, scale=1.0, *, ankles=False, offsets=OFFSETS, hold_planted=False, allow_ankle_disconnect=False
+):
     """Yield frame t after at most nine subsequent packets; repeat the endpoint on EOF."""
     if hold_planted and not ankles:
         raise ValueError("A planted-ankle hold requires five trackers")
+    if allow_ankle_disconnect and not ankles:
+        raise ValueError("Switching ankle availability requires a five-point tracker")
     from pm01.planted_tracker import PlantedAnkles
 
     hold = PlantedAnkles() if hold_planted else None
@@ -112,8 +116,19 @@ def buffered_packets(packets, scale=1.0, *, ankles=False, offsets=OFFSETS, hold_
         if packet["frame"] != i:
             raise ValueError("Expected contiguous 50 Hz tracker packets starting at zero")
         valid = packet.get("ankle_valid")
+        positions, rotations = packet["openxr_position"], packet["openxr_xyzw"]
+        if allow_ankle_disconnect and np.shape(positions) == (3, 3):
+            if valid is not None:
+                flags = np.asarray(valid)
+                if flags.dtype != bool or flags.shape != (2,) or flags.any():
+                    raise ValueError("A three-pose packet cannot mark an ankle as tracked")
+            if np.shape(rotations) != (3, 4):
+                raise ValueError("Expected three matching tracker orientations")
+            valid = [False, False]
+            positions = np.vstack([positions, np.zeros((2, 3))])
+            rotations = np.vstack([rotations, np.tile([0, 0, 0, 1], (2, 1))])
         flags = None if valid is None else [valid]
-        xyz, rot = validated_poses([packet["openxr_position"]], [packet["openxr_xyzw"]], flags)
+        xyz, rot = validated_poses([positions], [rotations], flags)
         xyz = TO_ROBOT.apply(xyz[0]) * scale
         rot = (TO_ROBOT * Rotation.from_quat(rot[0]) * TO_ROBOT.inv()).as_quat()
         if xyz.shape != (5 if ankles else 3, 3):
@@ -167,6 +182,35 @@ class ReferenceFit(nn.Module):
             ([1.0], p[:, :24].ravel(), p[:, 24:48].ravel(), rotated.ravel(), p[:, 54:].ravel())
         ).astype("f")
         return actor({"tokenizer": torch.from_numpy(token).reshape(1, 1, 631), "actor_obs": prop})
+
+
+class AnkleFallback(nn.Module):
+    """Use the head-and-hands estimator during a simultaneous loss of both ankles."""
+
+    command = staticmethod(ReferenceFit.command)
+
+    def __init__(self, five, three):
+        super().__init__()
+        if not five.ankles or three.ankles or not np.array_equal(five.offsets, three.offsets):
+            raise ValueError("Expected five- and three-tracker weights with identical sensor windows")
+        if five.command is not self.command or three.command is not self.command:
+            raise ValueError("Both estimators must produce the same robot reference representation")
+        self.five, self.three = five, three
+        self.offsets, self.ankles = five.offsets, True
+
+    def forward(self, sensors):
+        frames = sensors.reshape(len(sensors), len(self.offsets), 49)
+        # A tracked ankle always contributes two unit orientation axes. Both absent axes are zeroed.
+        both_missing = (frames[:, -4:, 37:] == 0).all(dim=-1)
+        weight = both_missing.to(sensors.dtype).mean(dim=-1, keepdim=True)
+        prediction = self.five(sensors)
+        active = weight[:, 0] > 0
+        if active.any():
+            subset = frames[active, :, :31].flatten(1)
+            inferred = self.three(subset)
+            prediction = prediction.clone()
+            prediction[active] = torch.lerp(prediction[active], inferred, weight[active])
+        return prediction
 
 
 class ReferenceReplay:
@@ -327,6 +371,7 @@ def load_state(state):
     from pm01.paths import CONFIG
 
     if state["format"] not in (
+        "pm01-inferred-ankles-v1",
         "pm01-tracker-leg-history-v1",
         "pm01-tracker-leg-feedback-v1",
         "pm01-tracker-symmetry-v1",
@@ -342,6 +387,10 @@ def load_state(state):
     cfg = OmegaConf.load(CONFIG / "training.yaml")
     if list(cfg.algo.config.actor.backbone.joint_names) != state["order"]:
         raise ValueError("Tracker target joint order does not match the configured SONIC actor")
+    if state["format"] == "pm01-inferred-ankles-v1":
+        from pm01.ankle_completion import CompletedAnkles
+
+        return CompletedAnkles(load_state(state["parent"]), state).eval()
     if state["format"] == "pm01-tracker-leg-history-v1":
         from pm01.tracker_leg_history import LegHistory
 

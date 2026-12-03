@@ -30,6 +30,10 @@ def play(args, output, lines=None):
         from pm01.headset_reference import OFFSETS, buffered_packets as buffer_trackers, load
 
         tracker_fit = load(args.tracker_reference)
+        if getattr(args, "three_point_fallback", None):
+            from pm01.headset_reference import AnkleFallback
+
+            tracker_fit = AnkleFallback(tracker_fit, load(args.three_point_fallback)).eval()
     actor = None if tracker_fit is not None else ModeController(robot, args.mode).eval()
     if args.adapter:
         ck = torch.load(args.adapter, map_location="cpu", weights_only=True)
@@ -108,6 +112,7 @@ def play(args, output, lines=None):
                 packets,
                 args.tracker_scale,
                 hold_planted=getattr(args, "hold_planted_ankle", False),
+                allow_ankle_disconnect=getattr(args, "allow_ankle_disconnect", False),
                 ankles=getattr(tracker_fit, "ankles", False),
                 offsets=getattr(tracker_fit, "offsets", OFFSETS),
             )
@@ -269,6 +274,16 @@ def main():
     )
     p.add_argument("--adapter", type=Path)
     p.add_argument(
+        "--allow-ankle-disconnect",
+        action="store_true",
+        help="Accept three-pose packets during loss of both ankle trackers in a five-point stream",
+    )
+    p.add_argument(
+        "--three-point-fallback",
+        type=Path,
+        help="Use matched head-and-hands weights when both ankle signals are missing",
+    )
+    p.add_argument(
         "--tracker-reference",
         type=Path,
         help="Infer robot references from three or five trackers using the buffer specified by the checkpoint",
@@ -289,6 +304,8 @@ def main():
         help="Use the last measured world pose during a short stationary-ankle outage",
     )
     a = p.parse_args()
+    if (a.allow_ankle_disconnect or a.three_point_fallback) and not a.tracker_reference:
+        p.error("Ankle availability options require a five-point tracker reference")
     if a.hold_planted_ankle and not a.tracker_reference:
         p.error("--hold-planted-ankle requires a five-point tracker adapter")
     if a.tracker_reference and (

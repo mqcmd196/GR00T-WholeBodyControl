@@ -13,6 +13,9 @@ def compare(parent, candidate):
     for field in ("policy_sha256", "plan_sha256", "split", "ankle_dropout", "input"):
         if parent[field] != candidate[field]:
             raise ValueError(f"Different evaluation conditions: {field}")
+    bilateral = parent.get("simultaneous_ankle_dropout_frames", 0)
+    if candidate.get("simultaneous_ankle_dropout_frames", 0) != bilateral:
+        raise ValueError("Both panels must use the same bilateral outage schedule")
     if not parent.get("measure_ankles") or not candidate.get("measure_ankles"):
         raise ValueError("Both panels must record actual ankle trajectories")
 
@@ -45,12 +48,14 @@ def compare(parent, candidate):
                 raise ValueError("Invalid ankle measurements")
             values.append((xyz, np.square(z)))
         ticks = min(len(x[0]) for x in values)
-        for side, start in enumerate((total // 4, total // 2)):
+        starts = (total // 4, total // 4 if bilateral else total // 2)
+        for side, start in enumerate(starts):
             periods = {"all": slice(0, ticks)}
-            if parent["ankle_dropout"]:
+            if parent["ankle_dropout"] or bilateral:
+                end = start + (bilateral or 20)
                 periods.update(
-                    missing=slice(start, min(start + 20, ticks)),
-                    restored=slice(start + 20, min(start + 40, ticks)),
+                    missing=slice(start, min(end, ticks)),
+                    restored=slice(end, min(end + 20, ticks)),
                 )
             for name, period in periods.items():
                 count = len(range(ticks)[period])

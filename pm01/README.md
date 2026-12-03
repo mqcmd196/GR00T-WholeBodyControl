@@ -687,6 +687,54 @@ Affected-ankle position RMSE was 6.62 cm with the standard missing-sensor input 
 with the stationary hold, so the standard input remains the default.
 [Stationary ankle hold comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-planted-ankle-20261203)
 
+If both ankle trackers disconnect, add `--allow-ankle-disconnect` to `pm01.live` with
+five-point weights. The stream can then carry just the left hand, right hand and head,
+in that order, until five poses are available again. For a single missing ankle use
+five slots and the two validity flags. The simulator keeps its pose history across both
+transitions. In a 150-frame SDK replay with 70 three-pose frames and 60 frames after
+reconnection, the compact packets and explicit validity flags produced identical joint
+angles and root positions throughout.
+
+The five-point model with 60 ms preview completed 42/72 and 32/54 conditions with all
+trackers on two groups of previously unseen people. With alternating 0.4-second
+single-ankle outages these counts were 42/72 and 29/54. Losing both ankles for up to
+two seconds from one quarter of the recording gave the following SDK results. Each
+condition pairs a recording with a damping and command-delay setting.
+
+| Estimator during bilateral loss | Development | First other-person group | Second other-person group |
+| --- | ---: | ---: | ---: |
+| Standard five-point input with validity flags | 54/96 | 25/72 | 10/54 |
+| Matched head-and-hands estimator | 64/96 | 22/72 | 26/54 |
+| Ankle poses inferred from head and hands | 61/96 | 23/72 | 16/54 |
+| Inferred ankles tuned against fully tracked predictions | 57/96 | 20/72 | 21/54 |
+
+Each alternative improved completion on the second group and lost completions on
+the first. The standard estimator remains the default. To repeat the comparison, run
+`pm01.tracker_support_panel` with `--both-ankles-dropout --measure-ankles` for each
+estimator. Pass the paired results to `pm01.ankle_tracking_report` to compare errors
+during the outage and the first 0.4 seconds after reconnection on jointly surviving
+frames. The head-and-hands comparison uses `--three-point-fallback "$THREE_SHORT"`.
+The other two estimators can be fitted from paired training recordings:
+
+```bash
+python -m pm01.ankle_completion --cache "$SHORT_CACHE" --pairs "$PAIRS" \
+  --parent "$FIVE_SHORT" --output "$OUT/inferred"
+python -m pm01.train_ankle_outages --cache "$SHORT_CACHE" --pairs "$PAIRS" \
+  --fit "$OUT/inferred" --output "$OUT/tuned"
+```
+
+Use the chosen directory's `tracker.pt` with `--tracker` in the panel or
+`--tracker-reference` in live SIM replay. The audit includes the weights, paired
+conditions and time spent tracking during each outage.
+[Bilateral ankle loss and reconnection in SDK simulation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-bilateral-ankle-outages-430758)
+
+In the separate support-and-swing training comparison, the extra loss reduced three-point
+stance displacement RMSE from 2.39 to 1.38 cm and swing height RMSE from 6.10 to 4.50 cm
+at 4,000 updates across 8,000 development poses. SDK completions fell from 47 to 42 of 96
+for three trackers and from 77 to 71 for five. Both adapters stopped at development
+evaluation before testing other people or ankle outages.
+[Support-and-swing training comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-support-velocity-sdk-430758)
+
 To train the short-buffer estimators on action errors observed in simulation, run the
 following commands after preparing the paired training library, both 60 ms endpoint
 adapters and the short sensor cache. Use a fresh directory for each output.
