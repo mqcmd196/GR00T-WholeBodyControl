@@ -30,7 +30,7 @@ def full_body_agent(row, n):
     with tempfile.TemporaryDirectory() as tmp:
         recording = Path(tmp) / "pose_000000.npz"
         np.savez(recording, smpl_joints=local, body_quat_w=quat, frame_index=np.arange(len(local)))
-        windows = list(buffered_packets(pose_frames(recording), getattr(args, "smpl_lookahead", 9)))
+        windows = list(buffered_packets(pose_frames(recording), getattr(args, "smpl_lookahead", 9), forecast=getattr(args, "smpl_forecast", False)))
     np.testing.assert_array_equal(np.stack([p["local_joints"][0] for p in windows]), local)
     packets = {k: np.stack([p[k] for p in windows]) for k in ("local_joints", "root_wxyz")}
     return Replay(smpl, "smpl_stream", packets)
@@ -128,6 +128,7 @@ def run(a):
     metadata = dict(
         split=a.split,
         ankle_dropout=getattr(a, "ankle_dropout", False),
+        smpl_forecast=getattr(a,"smpl_forecast", False),
         buffer_ms=int(tracker.offsets[-1]) * 20 if a.tracker else 20 * getattr(a, "smpl_lookahead", 9),
         policy_sha256=digest(a.policy),
         input_weights_sha256=digest(a.tracker or a.smpl),
@@ -178,6 +179,7 @@ if __name__ == "__main__":
     mode.add_argument("--smpl", type=Path)
     mode.add_argument("--tracker", type=Path)
     p.add_argument("--split", choices=("development", "confirmation", "recordings"), required=True)
+    p.add_argument("--smpl-forecast", action="store_true", help="Extrapolate unobserved SMPL frames from measured motion")
     p.add_argument("--smpl-lookahead", type=int, choices=range(10), default=9)
     p.add_argument(
         "--ankle-dropout", action="store_true", help="Drop the left ankle at 25% and right at 50% for 0.4 s each"

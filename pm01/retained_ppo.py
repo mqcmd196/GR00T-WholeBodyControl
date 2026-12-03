@@ -19,6 +19,11 @@ class RetainedTrainer(Trainer):
         self.model.value_model.load_state_dict(initial["critic"], strict=True)
         self.model.policy.requires_grad_(False)
         decoder = self.model.policy.actor_module.decoders["g1_dyn"].module
+        scope = self.spec.get("decoder_scope", "output")
+        if scope not in ("output", "all"):
+            raise ValueError("Expected output or all for decoder_scope")
+        if scope == "all":
+            decoder.requires_grad_(True)
         for layer in (decoder[-3], decoder[-1]):
             if not isinstance(layer, torch.nn.Linear):
                 raise ValueError("Unexpected SONIC output layers")

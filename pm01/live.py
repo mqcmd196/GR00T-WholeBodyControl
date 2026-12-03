@@ -91,7 +91,9 @@ def play(args, output, lines=None):
         if buffered_smpl:
             from pm01.smpl_stream import buffered_packets
 
-            packets = buffered_packets(packets, getattr(args, "smpl_lookahead", 9))
+            packets = buffered_packets(
+                packets, getattr(args, "smpl_lookahead", 9), forecast=getattr(args, "smpl_forecast", False)
+            )
         if tracker_fit is not None:
             packets = buffer_trackers(
                 packets, args.tracker_scale,
@@ -230,6 +232,7 @@ def play(args, output, lines=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--work", type=Path, required=True)
+    p.add_argument("--smpl-forecast", action="store_true", help="Extrapolate unobserved SMPL frames from measured motion")
     p.add_argument("--smpl-lookahead", type=int, choices=range(10), default=9, help="Future frames in buffered SMPL mode at 50 Hz")
     p.add_argument("--sdk", type=Path)
     p.add_argument(
@@ -249,13 +252,13 @@ def main():
         "--smpl-preview",
         choices=("hold", "predict", "buffered"),
         default="predict",
-        help="Build the 10-frame horizon from single poses; buffered adds 180 ms at 50 Hz",
+        help="Build the 10-frame horizon from single poses; buffered waits for the specified lookahead at 50 Hz",
     )
     p.add_argument("--adapter", type=Path)
     p.add_argument(
         "--tracker-reference",
         type=Path,
-        help="Infer robot references from three or five trackers with a 180 ms buffer",
+        help="Infer robot references from three or five trackers using the buffer specified by the checkpoint",
     )
     p.add_argument("--viewer", action="store_true", help="Show the live simulated PM01 in MuJoCo")
     p.add_argument(
@@ -274,6 +277,8 @@ def main():
         p.error(
             "--tracker-reference requires standalone headset input with learned hands and no separate adapter"
         )
+    if a.smpl_forecast and (a.mode != "smpl" or a.smpl_preview != "buffered" or a.smpl_lookahead not in range(1, 9)):
+        p.error("--smpl-forecast needs buffered SMPL and 1 through 8 frames of measured preview")
     if a.smpl_preview == "buffered" and a.mode != "smpl":
         p.error("--smpl-preview buffered requires --mode smpl")
     if a.hands == "position" and (a.mode != "headset" or a.legs != "planner"):

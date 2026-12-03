@@ -41,7 +41,7 @@ def prepare(a):
     source = read(a.pairs / "manifest.json")
     n = source["frames"]
     bounds = np.array(source.get("clip_offsets", np.arange(len(source["keys"]) + 1) * 96))
-    if bounds[-1] != n or not (0 <= a.preview < 9):
+    if bounds[-1] != n or not (0 <= a.preview <= 9):
         raise ValueError("Invalid pair count or preview")
     bones = a.bones
     offsets = OFFSETS - (9 - a.preview)

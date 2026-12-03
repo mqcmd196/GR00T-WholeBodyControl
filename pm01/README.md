@@ -536,3 +536,63 @@ and 20 ms delay, supplying just recorded leg angles and velocities raised reachi
 and stooping from 1.84 and 2.04 seconds to 10 seconds each. Crawling went from 1.12 to
 3.16 seconds with recorded legs and reached 10 seconds with recorded legs and root.
 The 180° walking control completed in all variants. [Rollouts and per-clip results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-tracking-turns-20261203)
+
+### Change walking direction while the simulation runs
+
+The walking command stream accepts one JSON object per 20 ms. Every packet carries its consecutive
+`frame` number. Set `gait` to `stand`, `forward`, `backward`, `left` or `right` on a command change.
+Set `facing_deg` independently in world coordinates. Left and right refer to the robot's commanded
+heading. The controller starts from the official standing pose and keeps the same simulated body,
+observation history and SONIC weights across changes.
+
+Build the walking strides from the prepared broad training library. The builder checks the split
+manifest by key. The right stride mirrors the left using the official EDU joint axes.
+The simulator checks blended poses for self-contact and corrects sole height during transitions.
+The output records command acceptance, completion, axial and lateral velocity, heading error and
+time spent applying each command.
+
+```bash
+python -m pm01.directional_commands build --library "$FULL/data/train.pkl" --output "$WORK/walking.npz"
+python - <<'PY' > /tmp/pm01-walk.jsonl
+import json
+changes = {0: "stand", 100: "forward", 350: "left", 600: "backward", 850: "right", 1100: "stand"}
+for frame in range(1300):
+    packet = {"frame": frame}
+    if frame in changes:
+        packet.update(gait=changes[frame], facing_deg=0)
+    print(json.dumps(packet))
+PY
+python -m pm01.directional_commands drive --bank "$WORK/walking.npz" --policy "$WORK/controller/last.pt" \
+  --input /tmp/pm01-walk.jsonl --frames 1300 --delay-ms 20 --out "$WORK/walk-report.json"
+```
+
+### Shorter preview for tracker and PICO recordings
+
+For the SMPL mode of `pm01.live`, combine `--smpl-preview buffered --smpl-lookahead 3 --smpl-forecast`
+to wait for 60 ms of recorded motion. The first four frames of the ten-frame window are measured.
+The rest use damped angular or joint motion estimated from the last two measurements. After the
+stream ends the remaining windows hold the last received sample. On two held-person SDK panels
+this completed 49/72 and 26/48 simulated PICO recording trials. Holding with the same 60 ms buffer
+completed 42/72 and 19/48. Only eight of the nine second-panel recordings had matching SMPL data.
+
+Three- and five-tracker estimators load through `--tracker-reference`; the checkpoint defines its
+lookahead. To train the 60 ms forecaster, use `pm01.low_latency_trackers prepare` with
+`--preview 3` and `--preview 9` on the same training pairs, then run `pm01.forecast_trackers`
+with the short and full caches and the two released PM01 tracker adapters. The forecaster copies
+observed samples and predicts unavailable sensor channels. Both tracker counts use the same
+robot control policy. Report full-body tracking, the response to dropped ankles and performance
+on different people separately.
+
+The single-controller walking test completed 18/18 simulated routes across three command sequences,
+two damping settings and 0/20/40 ms delays. It also passed 12/12 conditions with two new command
+sequences and perturbed starts. Each completed route passed the signed speed, cross-direction
+drift and body-facing checks through every change and the final stop.
+[Walking, SMPL and tracker evaluation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-directional-trackers-20261203)
+
+To refine the sensor model against retargeted PM01 limb positions, use
+`python -m pm01.tracker_endpoint_fit --pairs "$PAIRS" --cache "$SHORT_CACHE" --parent "$FORECAST" --output "$OUT" --device cuda`.
+The controller and short-buffer sensor forecast stay frozen. The 60 ms three-point adapter
+completed 24/72 and 21/54 held-person conditions. The 180 ms parent completed 24/72 and 18/54.
+The five-point adapter completed 42/72 and 32/54 against 42/72 and 36/54 with the longer buffer.
+Each training run includes the selected `step-4000.pt` in its files.
+[Three-point adapter](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/61slyzvs) · [Five-point adapter](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/wlev1rth)

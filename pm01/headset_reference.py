@@ -310,11 +310,19 @@ def load(path):
         "pm01-five-point-short-preview-v1",
         "pm01-three-point-short-preview-v1",
         "pm01-long-headset-reference-v1",
+        "pm01-tracker-forecast-v1",
     ):
         raise ValueError("Unsupported tracker reference estimator")
     cfg = OmegaConf.load(CONFIG / "training.yaml")
     if list(cfg.algo.config.actor.backbone.joint_names) != state["order"]:
         raise ValueError("Tracker target joint order does not match the configured SONIC actor")
+    if state["format"] == "pm01-tracker-forecast-v1":
+        from pm01.forecast_trackers import SensorForecast, ForecastReference
+        parent = ReferenceFit(490 if state["ankles"] else 310)
+        parent.load_state_dict(state["model"])
+        forecast = SensorForecast()
+        forecast.load_state_dict(state["forecast"])
+        return ForecastReference(parent, forecast).eval()
     model = ReferenceFit(
         {
             "pm01-five-point-reference-v1": 490,

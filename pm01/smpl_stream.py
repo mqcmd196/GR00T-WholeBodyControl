@@ -29,18 +29,48 @@ def preview(poses, previous, method):
     return pred.as_rotvec().reshape(-1, 10, 72).astype("f")
 
 
-def buffered_packets(packets, lookahead=9):
-    """Emit ten SONIC samples after 0–9 future packets, holding the last known pose."""
+def _forecast_tail(frames, observed, key):
+    """Use only the last two measured frames, cap the speed and decay over three ticks."""
+    if observed < 2 or observed == len(frames):
+        return frames
+    last, before = frames[observed - 1], frames[observed - 2]
+    steps = 3 * (1 - np.exp(-np.arange(1, len(frames) - observed + 1) / 3))
+    if key == "local_joints":
+        delta = last - before
+        delta *= np.minimum(1, 0.06 / np.maximum(1e-9, np.linalg.norm(delta, axis=-1, keepdims=True)))
+        frames[observed:] = last + steps[:, None, None] * delta
+    elif key in ("pose_aa", "root_wxyz"):
+        if key == "pose_aa":
+            previous = Rotation.from_rotvec(before.reshape(-1, 3))
+            now = Rotation.from_rotvec(last.reshape(-1, 3))
+        else:
+            previous = Rotation.from_quat(before[None], scalar_first=True)
+            now = Rotation.from_quat(last[None], scalar_first=True)
+        delta = (previous.inv() * now).as_rotvec()
+        delta *= np.minimum(1, 0.2 / np.maximum(1e-9, np.linalg.norm(delta, axis=-1, keepdims=True)))
+        for i, t in enumerate(steps, observed):
+            predicted = now * Rotation.from_rotvec(t * delta)
+            frames[i] = (
+                predicted.as_rotvec().flatten() if key == "pose_aa" else predicted.as_quat(scalar_first=True)[0]
+            )
+    return frames
+
+
+def buffered_packets(packets, lookahead=9, *, forecast=False):
+    """Emit a ten-sample horizon after 0–9 future packets. Forecast the padded tail when requested."""
     if not isinstance(lookahead, int) or not 0 <= lookahead <= 9:
         raise ValueError("SMPL lookahead must be a whole number of frames from 0 to 9")
     window = deque()
 
-    def oldest():
+    def oldest(extrapolate=False):
+        count = len(window)
         samples = list(window)
         samples += [samples[-1]] * (10 - len(samples))
         first = dict(window.popleft())
         for key in channels:
             first[key] = np.stack([p[key] for p in samples])
+            if extrapolate:
+                _forecast_tail(first[key], count, key)
         if "wrist" in first:
             first["wrist"] = np.stack([p["wrist"] for p in samples])
         first["latest_input_frame"] = samples[-1]["frame"]
@@ -64,8 +94,12 @@ def buffered_packets(packets, lookahead=9):
         else:
             local = np.asarray(packet.get("local_joints"), dtype=np.float32)
             root = np.asarray(packet.get("root_wxyz"), dtype=np.float32)
-            if (local.shape != (24, 3) or not np.isfinite(local).all() or root.shape != (4,)
-                or not np.isclose(np.linalg.norm(root), 1, atol=0.002, rtol=0)):
+            if (
+                local.shape != (24, 3)
+                or not np.isfinite(local).all()
+                or root.shape != (4,)
+                or not np.isclose(np.linalg.norm(root), 1, atol=0.002, rtol=0)
+            ):
                 raise ValueError("Expected 24 finite pelvis-local joints and one unit wxyz root rotation")
             sample.update(local_joints=local, root_wxyz=root)
         if has_wrist is None:
@@ -79,7 +113,7 @@ def buffered_packets(packets, lookahead=9):
             sample["wrist"] = wrist
         window.append(sample)
         if len(window) == lookahead + 1:
-            yield oldest()
+            yield oldest(forecast)
     while window:
         yield oldest()
 

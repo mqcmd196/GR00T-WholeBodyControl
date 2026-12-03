@@ -48,3 +48,24 @@ def test_buffer_waits_for_measurements_and_flushes_per_frame_wrists(length, look
 def test_buffer_rejects_sequence_gaps_before_emitting_first_pose():
     with pytest.raises(ValueError, match="out-of-order"):
         next(buffered_packets(dict(frame=i, pose_aa=np.zeros(72)) for i in (0, 2)))
+
+
+def test_short_forecast_uses_only_received_frames_and_preserves_measured_ankles():
+    consumed = []
+
+    def packets():
+        for i in range(12):
+            consumed.append(i)
+            root = Rotation.from_euler("z", 0.1 * i).as_quat(scalar_first=True)
+            yield dict(frame=i, local_joints=np.full((24, 3), 0.01 * i), root_wxyz=root)
+
+    stream = buffered_packets(packets(), 3, forecast=True)
+    first = next(stream)
+    assert consumed == [0, 1, 2, 3]
+    assert first["latest_input_frame"] == 3
+    np.testing.assert_allclose(first["local_joints"][:4, 7, 0], 0.01 * np.arange(4))
+    assert 0.03 < first["local_joints"][-1, 7, 0] < 0.06
+    np.testing.assert_allclose(np.linalg.norm(first["root_wxyz"], axis=-1), 1, atol=1e-6)
+    last = list(stream)[-1]
+    assert last["frame"] == last["latest_input_frame"] == 11
+    np.testing.assert_allclose(last["local_joints"], 0.11)
