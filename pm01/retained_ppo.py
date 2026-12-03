@@ -116,3 +116,52 @@ class ActivityCallback(StageCallback):
             )
             self.run.log(dict(update=step, new_draws=sum(totals[0][1:]), new_frames=sum(totals[1][1:])))
         return super().on_step_end(args, state, control, **kw)
+
+
+class FloorStartCallback(ActivityCallback):
+    def on_train_begin(self, args, state, control, **kw):
+        from pm01.stationary_floor_sampling import StationaryFloorStarts
+
+        super().on_train_begin(args, state, control, **kw)
+        command = kw["env"].motion_command
+        lib = command.motion_lib
+        plan = read(WORK / "floor_resets.json")
+        keys = list(lib.curr_motion_keys)
+        device = command.motion_ids.device
+        lengths = lib.get_motion_num_steps(torch.arange(len(keys), device=device)).tolist()
+        if command.cfg.use_paired_motions or command._multi_object_mode or command.cfg.start_from_first_frame:
+            raise ValueError("Stationary floor sampling needs the ordinary training motion sampler")
+        self.rest = StationaryFloorStarts(keys, lengths, plan["phases"], plan["probability"], device)
+        self.reset_phases = plan["phases"]
+        if self.offset:
+            prior = read(self.out / f"floor-resets-{self.offset}.json")
+            if (
+                prior["keys"] != keys
+                or prior["phases"] != self.reset_phases
+                or prior["probability"] != self.rest.probability
+            ):
+                raise ValueError("Stationary floor reset recipe differs from the resumed checkpoint")
+            self.rest.counts.copy_(self.rest.counts.new_tensor(prior["counts"]))
+            self.rest.verified = prior["physics_checks"]
+        command.stationary_start_sampler = self.rest
+
+    def on_step_end(self, args, state, control, **kw):
+        step = self.offset + state.global_step
+        if step == 1 or step % int(os.environ["PM01_SAVE_EVERY"]) == 0:
+            applied = int(self.rest.counts.sum().item())
+            if step > 1 and (not applied or self.rest.check_next_write):
+                raise RuntimeError("No verified stationary floor reset in the last training interval")
+            write(
+                self.out / f"floor-resets-{step}.json",
+                dict(
+                    keys=self.rest.keys,
+                    phases=self.reset_phases,
+                    probability=self.rest.probability,
+                    counts=self.rest.counts.tolist(),
+                    physics_checks=self.rest.verified,
+                    applied=applied,
+                ),
+            )
+            self.run.log(dict(update=step, stationary_floor_resets=applied))
+            self.rest.check_next_write = True
+        return super().on_step_end(args, state, control, **kw)

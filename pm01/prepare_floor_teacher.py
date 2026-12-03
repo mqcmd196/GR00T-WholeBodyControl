@@ -121,6 +121,16 @@ def prepare_library(a, out):
     ]
     write(out / "data/manifest.json", dict(clips=rows))
     targets = sorted(k for k, g in groups.items() if g != "other")
+    sdk_inputs = out / "sdk-training-input"
+    sdk_inputs.mkdir()
+    panel = []
+    for key in targets:
+        path = sdk_inputs / (key + ".pkl")
+        joblib.dump(library[key], path)
+        panel.append(dict(key=key, family="floor", split="train", group=groups[key],
+                          path=str(a.output.resolve() / path.relative_to(out)), sha256=digest(path),
+                          source=sources[key]["source"]))
+    write(out / "training-panel.json", dict(motions=panel))
     write(out / "daily.json", dict(new_activities=targets))
     write(
         out / "contact.json",

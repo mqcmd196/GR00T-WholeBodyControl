@@ -2854,6 +2854,7 @@ class TrackingCommand(CommandTerm):
             env_ids: Environment indices being reset.
         """
         self.time_steps[env_ids] = 0
+        stationary_envs = None
         # Variable frames: resample per-env num_frames at episode reset
         if self.variable_frames_enabled and len(env_ids) > 0:
             idx = torch.randint(0, len(self._frame_choices), (len(env_ids),), device=self.device)
@@ -2907,6 +2908,9 @@ class TrackingCommand(CommandTerm):
                 if self.cfg.sample_before_contact and self._first_contact_frame is not None:
                     sampled_times = self._sample_before_contact(env_ids, sampled_times)
 
+                sampler = getattr(self, "stationary_start_sampler", None)
+                if sampler is not None:
+                    sampled_times, stationary_envs = sampler.sample(env_ids, self.motion_ids[env_ids], sampled_times)
                 self.motion_start_time_steps[env_ids] = sampled_times
 
             if self.encoder_sample_probs is not None:
@@ -3065,6 +3069,11 @@ class TrackingCommand(CommandTerm):
             joint_pos[env_ids], soft_joint_pos_limits[:, :, 0], soft_joint_pos_limits[:, :, 1]
         )
 
+        if stationary_envs is not None:
+            root_lin_vel[stationary_envs] = 0
+            root_ang_vel[stationary_envs] = 0
+            joint_vel[stationary_envs] = 0
+
         ####### Resetting Humaonid States #######
         self.robot.write_joint_state_to_sim(joint_pos[env_ids], joint_vel[env_ids], env_ids=env_ids)
         self.robot.write_root_state_to_sim(
@@ -3079,6 +3088,8 @@ class TrackingCommand(CommandTerm):
             ),
             env_ids=env_ids,
         )
+        if stationary_envs is not None:
+            sampler.verify_write(self.robot, stationary_envs)
         # Handle object positioning
         if self._multi_object_mode and len(self._object_names) > 0:
             # MULTI-OBJECT MODE: Position active object, move others far away

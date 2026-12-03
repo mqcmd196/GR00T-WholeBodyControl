@@ -22,6 +22,7 @@ class RestingFloorStart(ContactSDK):
     def __init__(self, cfg):
         super().__init__(cfg)
         self.feet = {self.m.body(f"LINK_FOOT_{side}").id for side in "LR"}
+        self.weight_n = float(self.m.body_mass.sum() * abs(self.m.opt.gravity[2]))
 
     def floor_bodies(self, data):
         bodies = set()
@@ -30,6 +31,22 @@ class RestingFloorStart(ContactSDK):
                 other = contact.geom2 if contact.geom1 == self.floor else contact.geom1
                 bodies.add(int(self.m.geom_bodyid[other]))
         return bodies
+
+    def nonfoot_load(self, data):
+        """Measure the vertical component of each non-foot floor contact's normal force."""
+        loads = {}
+        wrench = np.empty(6)
+        for i, contact in enumerate(data.contact):
+            if contact.dist > 0 or self.floor not in contact.geom:
+                continue
+            other = contact.geom2 if contact.geom1 == self.floor else contact.geom1
+            body = int(self.m.geom_bodyid[other])
+            if body in self.feet:
+                continue
+            mujoco.mj_contactForce(self.m, data, i, wrench)
+            vertical = max(0.0, wrench[0]) * abs(contact.frame[2])
+            loads[body] = loads.get(body, 0.0) + vertical
+        return loads
 
     def init(self, ref):
         data = super().init(ref)
@@ -44,6 +61,7 @@ class RestingFloorStart(ContactSDK):
         mujoco.mj_forward(self.m, data)
         self.initial_height = float(data.xpos[self.base, 2])
         self.early = [self.floor_bodies(data)]
+        self.early_loads = [self.nonfoot_load(data)]
         self.final_support = deque(maxlen=25)
         self.observed = []
         return data
@@ -52,21 +70,12 @@ class RestingFloorStart(ContactSDK):
         bodies = self.floor_bodies(data)
         if t < 6:
             self.early.append(bodies)
+            self.early_loads.append(self.nonfoot_load(data))
         self.final_support.append(bool(bodies) and bodies.issubset(self.feet))
         return super().errors(data, ref, t)
 
 
-@torch.inference_mode()
-def run(args):
-    torch.set_num_threads(1)
-    cfg = settings()
-    actor = load_actor(args.policy, student=not args.direct_teacher)
-    sdk = RestingFloorStart(cfg)
-    nominal = sdk.kd.copy()
-    clamp = OmegaConf.load(
-        SDK / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml"
-    ).joint_override_converter_param.damping_clamp
-    plan = read(args.plan)["motions"]
+def load_floor_references(cfg, plan):
     packed, refs = {}, {}
     for row in plan:
         path = Path(row["path"])
@@ -85,6 +94,21 @@ def run(args):
     if packed:
         with tempfile.TemporaryDirectory() as tmp:
             refs.update(build_references(cfg, Path(tmp), packed))
+    return refs
+
+
+@torch.inference_mode()
+def run(args):
+    torch.set_num_threads(1)
+    cfg = settings()
+    actor = load_actor(args.policy, student=not args.direct_teacher)
+    sdk = RestingFloorStart(cfg)
+    nominal = sdk.kd.copy()
+    clamp = OmegaConf.load(
+        SDK / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml"
+    ).joint_override_converter_param.damping_clamp
+    plan = read(args.plan)["motions"]
+    refs = load_floor_references(cfg, plan)
 
     cases = []
     for row in plan:
@@ -99,6 +123,7 @@ def run(args):
                     early = set.union(*sdk.early) - sdk.feet
                     started_on_floor = sdk.initial_height < 0.45 and bool(early)
                     stable = len(sdk.final_support) == 25 and all(sdk.final_support)
+                    peak = max(sdk.early_loads, key=lambda loads: sum(loads.values()))
                     cases.append(
                         dict(
                             clip=row["key"],
@@ -108,6 +133,8 @@ def run(args):
                             delay_ms=delay,
                             initial_height_m=sdk.initial_height,
                             early_nonfoot_contacts=sorted(sdk.m.body(i).name for i in early),
+                            early_peak_nonfoot_weight_fraction=float(sum(peak.values()) / sdk.weight_n),
+                            early_peak_nonfoot_load_n={sdk.m.body(i).name: float(v) for i, v in peak.items()},
                             floor_start=started_on_floor,
                             final_feet_only=stable,
                             completed=result["completed"],

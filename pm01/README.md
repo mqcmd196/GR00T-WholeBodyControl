@@ -648,6 +648,77 @@ on four validation motions, 36 actually started low with non-foot support. Both 
 recorded zero strict recoveries there.
 [Stationary starts and outcomes by clip](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-stationary-floor-starts-20261203)
 
+### Rising from a supported floor pose and staying on the feet
+
+`pm01.floor_start_probe` records which body touched the ground and the peak vertical
+component of non-foot normal force during reset and the first six control ticks.
+The audit reports how often that force reached 10% of body weight. A completed rise also
+requires the pelvis to start below 0.45 m, completion of the reference and a final half
+second upright with only feet on the ground.
+
+To verify that the robot can keep standing, replay the same start with a two-second hold
+of the final reference pose. The `handoff` controller uses the floor teacher through the
+recording, then passes control to the general SONIC policy after a measured rise.
+The simulator keeps its physical state, observation history and delayed motor commands.
+The two other controllers run the entire trial with one set of weights.
+
+```bash
+python -m pm01.floor_stand_handoff --plan "$FLOOR_PLAN" --sonic "$SONIC" \
+  --teacher "$FLOOR_TEACHER" --split validation --seeds 0 913520 861103 \
+  --output "$OUT/standing_hold.json"
+```
+
+| Two-second upright, feet-only hold within 20 cm of the starting position of the hold | General SONIC | Floor teacher | Teacher then SONIC |
+| --- | ---: | ---: | ---: |
+| Seven selected training motions from one person | 21/126 | 59/126 | 66/126 |
+| Four validation get-up motions | 0/72 | 0/72 | 0/72 |
+| Six kneeling-to-standing validation motions from four other people | 11/72 | 8/72 | 8/72 |
+
+On the kneeling panel, 70 of 72 runs started low with measurable non-foot support for
+each controller. The 11 successful general SONIC runs came from two recordings and
+started with load on the left knee. An arm- or torso-supported start is a separate
+capability. The general SONIC policy also completed 69 rises from 252 load-bearing
+BONES starts in the training-source scan. The audit gives all per-recording outcomes
+and the results for the original reference starts. [SDK floor support and continuous standing](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-floor-support-handoff-430023)
+
+The floor teacher preparation exports its floor-only SDK training panel with each
+motion's checksum. Given that stage and the full training library, build and measure
+the proposed starting phases before preparing a new teacher stage.
+
+```bash
+original="$FLOOR_STAGE/training-panel.json"
+python -m pm01.floor_support_windows --library "$FULL_STAGE/data/train.pkl" \
+  --manifest "$FULL_STAGE/data/manifest.json" --recorded-floor "$original" --output "$STUDY/references"
+for stage in original window; do
+  plan="$original"
+  if [ "$stage" = window ]; then plan="$STUDY/references/motions.json"; fi
+  python -m pm01.floor_start_probe --plan "$plan" --policy "$SONIC" \
+    --seeds 0 271946 --output "$STUDY/$stage-sonic.json"
+  python -m pm01.floor_start_probe --plan "$plan" --policy "$FLOOR_TEACHER" \
+    --direct-teacher --seeds 0 271946 --output "$STUDY/$stage-teacher.json"
+done
+python -m pm01.prepare_floor_resets --source "$FLOOR_STAGE" --studies "$STUDY" --output "$REST_STAGE"
+```
+
+On eligible recordings, half of episode resets sample a measured floor
+phase and set the initial base and joint velocities to zero. The callback records the
+draws per phase and reads the resulting velocities from PhysX.
+
+From the Isaac training environment, launch the prepared comparison with:
+
+```bash
+export PM01_WORK="$(realpath "$REST_STAGE")" PM01_STAGE=teacher
+export PM01_STAGE_DIR="$PM01_WORK/teacher" PM01_TOTAL=3600
+export PM01_SAVE_EVERY=600 PM01_KEEP_EVERY=600 PM01_WANDB=1
+export PM01_PROJECT=GEAR_SONIC_PM01_EDU PM01_GROUP="$RUN_GROUP"
+python -m pm01.ppo
+```
+
+Set `RUN_GROUP` to a unique name for this run. For each saved checkpoint, evaluate
+the validation floor recordings with the same poses, delays and damping as the
+original teacher. The training stage stores the measured reset counts and PhysX
+velocity checks alongside each checkpoint in `floor-resets-<update>.json`.
+
 To prepare a matched training comparison with left and right floor poses, run
 `python -m pm01.mirror_floor_training --source-work "$FLOOR_TEACHER" --output "$MIRRORED_WORK"`.
 This uses the original initial policy, critic, optimizer and schedule. Each accepted

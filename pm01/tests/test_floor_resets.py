@@ -1,0 +1,72 @@
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+
+
+def test_stationary_phases_and_physics_readback():
+    from pm01.stationary_floor_sampling import StationaryFloorStarts
+
+    s = StationaryFloorStarts(["walk", "floor"], [55, 80], {"floor": [0, 22]}, 1, "cpu")
+    motions = torch.tensor([0, 1, 0, 1, 1])
+    times = torch.tensor([6, 7, 8, 9, 10])
+    sampled, resting = s.sample([10, 11, 12, 13, 14], motions, times)
+    assert torch.equal(resting, torch.tensor([11, 13, 14]))
+    assert sampled[[0, 2]].tolist() == [6, 8]
+    assert set(sampled[[1, 3, 4]].tolist()) <= {0, 22}
+    assert not s.counts[0].sum() and s.counts[1].sum() == 3
+    assert times.tolist() == [6, 7, 8, 9, 10]
+    vel = torch.zeros(16, 6)
+    robot = SimpleNamespace(
+        root_physx_view=SimpleNamespace(
+            get_root_velocities=lambda: vel, get_dof_velocities=lambda: torch.zeros(16, 24)
+        )
+    )
+    vel[10] = 1
+    s.verify_write(robot, resting)
+    assert s.verified[0]["envs"] == 3
+    s.check_next_write = True
+    vel[13, 0] = 0.2
+    with pytest.raises(RuntimeError, match="PhysX"):
+        s.verify_write(robot, resting)
+
+
+def test_lowest_pose_has_a_complete_future_standing_interval(monkeypatch, tmp_path):
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01.floor_support_windows import lowest_start
+
+    q = np.zeros((90, 4))
+    q[:, 0] = 1
+    m = dict(fps=50, root_rot=q, root_trans_offset=np.zeros((90, 3)))
+    z = m["root_trans_offset"][:, 2]
+    z[:] = 0.5
+    z[16] = 0.32
+    z[25] = 0.30
+    z[40:60] = 0.7
+    assert lowest_start(m) is None
+    z[65:] = 0.7
+    assert lowest_start(m) == (25, 90)
+
+
+def test_hold_preserves_every_original_command_and_stops_reference_velocity(monkeypatch, tmp_path):
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01.floor_stand_handoff import HOLD_TICKS, final_pose_hold
+
+    rng = np.random.default_rng(32)
+    n = 5
+    ref = dict(
+        dof_pos=rng.normal(size=(n, 24)),
+        dof_vel=rng.normal(size=(n, 24)),
+        root_pos_w=rng.normal(size=(n, 3)),
+        root_quat_w=np.tile([1.0, 0, 0, 0], (n, 1)),
+        future=np.minimum(np.arange(n)[:, None] + np.arange(10), n - 1),
+        root_features=rng.normal(size=(n, 90)),
+    )
+    out = final_pose_hold(ref)
+    for k, v in ref.items():
+        np.testing.assert_array_equal(out[k][:n], v)
+        assert len(out[k]) == n + HOLD_TICKS
+    assert np.all(out["dof_vel"][n:] == 0)
+    assert np.all(out["dof_pos"][n:] == ref["dof_pos"][-1])
+    assert np.all(out["future"][n:] == np.arange(n, n + HOLD_TICKS)[:, None])
