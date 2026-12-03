@@ -101,3 +101,31 @@ def test_learned_pico_forecast_reads_only_available_history_and_flushes_at_eof(t
         list(buffered_packets([], 9, pose_forecast=model))
     with pytest.raises(ValueError, match="local_joints"):
         list(buffered_packets([dict(frame=0, pose_aa=np.zeros(72))], 3, pose_forecast=model))
+
+
+def test_adaptive_forecast_uses_only_measured_history_and_preserves_stationary_joints(tmp_path):
+    from pm01.pico_forecast import HORIZON, LAGS, AdaptivePoseForecast
+
+    bands = np.zeros((72 * len(LAGS), 72 * HORIZON), dtype=np.float32)
+    for i in range(HORIZON):
+        bands[:72, 72 * i : 72 * (i + 1)] = np.eye(72) * (i + 1)
+    path = tmp_path / "constant-speed.npz"
+    np.savez(path, weights=bands, lags=LAGS, fps=50, lookahead=3)
+    model = AdaptivePoseForecast(path)
+    positions = np.zeros((45, 24, 3), dtype=np.float32)
+    positions[:, 7, 0] = np.arange(45) * 0.02
+    seen = []
+
+    def samples():
+        for i, pose in enumerate(positions):
+            seen.append(i)
+            yield dict(frame=i, local_joints=pose, root_wxyz=[1, 0, 0, 0])
+
+    for i, row in enumerate(buffered_packets(samples(), 3, pose_forecast=model)):
+        available = min(i + 3, len(positions) - 1)
+        assert row["latest_input_frame"] == seen[-1] == available
+        np.testing.assert_array_equal(row["local_joints"][: available - i + 1], positions[i : available + 1])
+        np.testing.assert_array_equal(row["local_joints"][:, 8], 0)
+        if i == 26:
+            # Eight past forecasts now have measured targets: use the accurate constant-speed model.
+            assert abs(row["local_joints"][-1, 7, 0] - positions[i + 9, 7, 0]) < 0.005

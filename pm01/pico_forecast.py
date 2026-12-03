@@ -45,6 +45,41 @@ class PoseForecast:
         return poses[-1] + delta
 
 
+class AdaptivePoseForecast(PoseForecast):
+    """Weight two forecasts by their recent errors on poses already measured at this tick."""
+
+    history_frames = 25
+    # Pelvis/trunk/head, left arm, right arm, left leg, right leg in SMPL-24 order.
+    regions = ((0, 3, 6, 9, 12, 15), (13, 16, 18, 20, 22), (14, 17, 19, 21, 23), (1, 4, 7, 10), (2, 5, 8, 11))
+
+    def predict(self, history):
+        poses = np.asarray(history, dtype=np.float32)
+        if not 1 <= len(poses) <= self.history_frames or poses.shape[1:] != (24, 3):
+            raise ValueError("Supply measured SMPL-24 history from the 50 Hz input")
+        now = len(poses) - 1
+        # A complete past forecast can be scored only after receiving its sixth target frame.
+        ends = np.r_[np.arange(max(1, now - HORIZON - 7), max(1, now - HORIZON + 1)), now]
+        ridge = (differences(poses, ends) @ self.weights).reshape(-1, HORIZON, 24, 3)
+        cap = 0.06 * np.arange(1, HORIZON + 1)[:, None, None]
+        ridge *= np.minimum(1, cap / np.maximum(1e-8, np.linalg.norm(ridge, axis=-1, keepdims=True)))
+        speed = poses[ends] - poses[np.maximum(ends - 1, 0)]
+        speed *= np.minimum(1, 0.06 / np.maximum(1e-8, np.linalg.norm(speed, axis=-1, keepdims=True)))
+        times = 3 * (1 - np.exp(-np.arange(1, HORIZON + 1) / 3))
+        damped = speed[:, None] * times[None, :, None, None]
+        delta = ridge - damped
+        prediction = damped[-1].copy()
+        previous = ends[:-1]
+        if len(previous):
+            true_delta = poses[previous[:, None] + np.arange(1, HORIZON + 1)] - poses[previous, None]
+            error = true_delta - damped[:-1]
+            for region in self.regions:
+                step = delta[:-1, :, region, :]
+                # One millimetre RMS of uncertainty favours the damped estimate near rest.
+                alpha = np.mean(step * error[:, :, region, :]) / (np.mean(step**2) + 1e-6)
+                prediction[:, region] += np.clip(alpha, 0.0, 1.0) * delta[-1][:, region]
+        return (poses[-1] + prediction).astype(np.float32)
+
+
 def samples(spec):
     idx, path = spec
     p, _ = human_recording(path)

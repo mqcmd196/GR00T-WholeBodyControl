@@ -92,6 +92,38 @@ def tracking_codes(backbone, poses, rotation):
     return backbone.encode("g1", obs)
 
 
+def sole_positions(fk, poses):
+    """Two sole points in the first root heading frame, in metres at 0.1 s intervals."""
+    poses = poses.reshape(-1, 10, 63)
+    axes = poses[..., 57:63].reshape(-1, 10, 3, 2)
+    forward = F.normalize(axes[..., 0], dim=-1)
+    up = F.normalize(torch.linalg.cross(forward, axes[..., 1]), dim=-1)
+    rotation = torch.stack((forward, torch.linalg.cross(up, forward), up), dim=-1)
+    feet = fk(poses[..., :24])[..., :2, :]
+    return feet @ rotation.transpose(-1, -2) + poses[..., None, 54:57]
+
+
+def support_velocity_loss(fk, prediction, target):
+    """Match measured-reference motion during low, slow sole intervals and swing height otherwise."""
+    expected = sole_positions(fk, target)
+    actual = sole_positions(fk, prediction)
+    displacement = expected.diff(dim=1)
+    speed = torch.linalg.vector_norm(displacement, dim=-1) * 10
+    height = expected[..., 2]
+    stance = (torch.maximum(height[:, :-1], height[:, 1:]) < 0.065) & (speed < 0.35)
+    # Ignore duplicate time samples produced by endpoint padding in the 10-frame horizon.
+    moving = target.view(-1, 10, 63).diff(dim=1).abs().amax(dim=-1, keepdim=True) > 1e-6
+    supported = stance & moving
+    swing = ~stance & moving
+    delta = (actual.diff(dim=1) - displacement) / 0.025
+    error = F.smooth_l1_loss(delta, torch.zeros_like(delta), reduction="none").mean(dim=-1)
+    dz = (actual[:, 1:, :, 2] - height[:, 1:]) / 0.035
+    vertical = F.smooth_l1_loss(dz, torch.zeros_like(dz), reduction="none")
+    loss = (error * supported).sum() / supported.sum().clamp_min(1)
+    loss = loss + (vertical * swing).sum() / swing.sum().clamp_min(1)
+    return loss, supported.sum(), swing.sum()
+
+
 def fit(args):
     import wandb
 
@@ -128,13 +160,19 @@ def fit(args):
     fields = ([31, 32, 33, *range(37, 43)], [34, 35, 36, *range(43, 49)])
     horizon = [0, 2, 5, 9]
     source = digest(args.parent)
+    train_support = getattr(args, "support_velocity", False)
+    interval_counts = [0, 0]
     with wandb.init(
         project="GEAR_SONIC_PM01_EDU",
         group="pm01-command-recovery",
         dir=str(args.output),
         name=f"Physical endpoint fit, {5 if model.ankles else 3} trackers",
         config=dict(
-            source=source, steps=args.steps, inputs=meta, sonic_sha256=digest(args.sonic) if args.sonic else None
+            source=source,
+            steps=args.steps,
+            inputs=meta,
+            sonic_sha256=digest(args.sonic) if args.sonic else None,
+            support_velocity=train_support,
         ),
     ) as wb:
         for step in range(1, args.steps + 1):
@@ -156,6 +194,12 @@ def fit(args):
             endpoint_loss = F.smooth_l1_loss((actual - expected) / 0.035, torch.zeros_like(actual))
             loss = encoder_loss + endpoint_loss
             code_metrics = {}
+            if train_support:
+                support_loss, stance, swing = support_velocity_loss(fk, pred, truth)
+                loss = loss + support_loss
+                interval_counts[0] += int(stance)
+                interval_counts[1] += int(swing)
+                code_metrics["support_velocity_loss"] = support_loss.item()
             if backbone is not None:
                 # Convert head-relative reference axes to the current robot frame. Both predictions
                 # use the identical training pose so the encoder error comes only from the trackers.
@@ -170,10 +214,12 @@ def fit(args):
                     predicted_latent / scale, latent / scale
                 )
                 loss = loss + codes
-                code_metrics = {
-                    "latent_loss": codes.item(),
-                    "code_agreement": (predicted_codes == labels).float().mean().item(),
-                }
+                code_metrics.update(
+                    {
+                        "latent_loss": codes.item(),
+                        "code_agreement": (predicted_codes == labels).float().mean().item(),
+                    }
+                )
             optimizer.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(model.parent.parameters(), 1.0, error_if_nonfinite=True)
@@ -204,6 +250,11 @@ def fit(args):
                 wandb=wb.url,
                 source=source,
                 steps=args.steps,
+                **(
+                    {"stance_intervals": interval_counts[0], "swing_intervals": interval_counts[1]}
+                    if train_support
+                    else {}
+                ),
                 sonic_sha256=digest(args.sonic) if args.sonic else None,
                 files={f.name: digest(f) for f in args.output.glob("*.pt")},
             ),
@@ -217,4 +268,5 @@ if __name__ == "__main__":
     p.add_argument("--device", choices=("cpu", "cuda"), required=True)
     p.add_argument("--steps", type=int, default=4000)
     p.add_argument("--sonic", type=Path, help="Also match the frozen SONIC codes for the true robot reference")
+    p.add_argument("--support-velocity", action="store_true", help="Train on stance displacement and swing height")
     fit(p.parse_args())

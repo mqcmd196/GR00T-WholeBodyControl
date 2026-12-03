@@ -62,7 +62,7 @@ def buffered_packets(packets, lookahead=9, *, forecast=False, pose_forecast=None
         raise ValueError("SMPL lookahead must be a whole number of frames from 0 to 9")
     if pose_forecast is not None and lookahead != 3:
         raise ValueError("The PICO predictor uses three future input frames")
-    past = deque(maxlen=11)
+    past = deque(maxlen=getattr(pose_forecast, "history_frames", 11))
     window = deque()
 
     def oldest(extrapolate=False):

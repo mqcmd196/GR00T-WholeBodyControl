@@ -636,6 +636,18 @@ retention motions. Evaluate with `pm01.contact_skills --direct-teacher` on the o
 validation references at each saved checkpoint. The SDK evaluation records the first physical
 tracking failure and checks whether the robot actually stood up.
 
+To evaluate starting from rest, use `python -m pm01.floor_start_probe --plan "$FLOOR_PLAN"
+--policy "$POLICY" --seeds 0 913520 861103 --output "$OUT/resting-floor.json"`.
+Add `--direct-teacher` for a direct-reference teacher checkpoint. The probe zeroes all
+initial velocities. Seed zero preserves the recorded pose and positive seeds perturb the
+root attitude and joint angles. A strict recovery requires a low initial pelvis, early
+non-foot ground contact, a tracked rise, and a final half-second standing with only feet
+on the floor. On seven training motions selected for witnessed rises, the direct teacher
+passed 66/126 conditions and the general SONIC actor passed 21/126. Of 72 conditions
+on four validation motions, 36 actually started low with non-foot support. Both policies
+recorded zero strict recoveries there.
+[Stationary starts and outcomes by clip](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-stationary-floor-starts-20261203)
+
 The optional `--sonic "$POLICY"` argument to `pm01.tracker_endpoint_fit` adds supervision from
 the frozen SONIC robot-reference encoder. It compares continuous and quantized codes for the
 true training pose and the short-buffer sensor prediction in the same robot frame. The saved
@@ -771,3 +783,55 @@ an experimental option. Those panels use paired motion recordings in the PICO pa
 layout. To reproduce the expanded input cache, run `pm01.extend_tracker_pairs` with
 the original `--cache`, `--pairs`, `--library`, `--bones`, `--reserve` and a fresh
 `--output`. It preserves the old rows and appends eligible subject-disjoint recordings.
+
+Adding `--pico-adaptive` to the buffered replay above weights each forecast using
+errors already observed for the trunk and four limbs. It completed 83/90 development
+conditions and 47/72 and 32/48 in the two additional person groups. For the separate
+short-preview three- and five-tracker models, `tracker_endpoint_fit --support-velocity`
+also supervises stance displacement and swing height. The best development checkpoints
+completed 43/96 and 72/96, compared with 48/96 and 77/96 for their controls.
+[PICO SDK comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-pico-measured-forecast-20261203) · [Three- and five-tracker results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-support-velocity-sdk-430758)
+
+### Replay a learned jump from standing
+
+The optional jump policy corrects the SONIC action during the first 80 control
+ticks using the jump clock, measured joint and body state, previous actions and
+the current SONIC output. SONIC tracks the reference directly for the rest of
+the jump. The simulator applies the correction corresponding to its configured
+damping and command delay. A setting with no supplied weights uses its original
+jump command. The loading checks bind each file to the controller and training references.
+
+```bash
+python -m pm01.hop_command replay --policy "$POLICY" --model "$COMMAND_DIR" \
+  --sources "$COMMAND_DIR/sources.json" \
+  --action-policy "$COMMAND_DIR/action-0-sdk.npz" \
+  --action-policy "$COMMAND_DIR/action-0-nominal.npz" \
+  --action-policy "$COMMAND_DIR/action-20-nominal.npz" \
+  --action-policy "$COMMAND_DIR/action-40-sdk.npz" \
+  --action-policy "$COMMAND_DIR/action-40-nominal.npz" \
+  --seeds 684390 684392 684397 684400 --out "$OUT/jump.json"
+```
+
+At 40 ms and SDK damping, two validation groups of 16 starts yielded 0 and 0
+completed jumps for the unassisted SONIC actor, 2 and 2 for the corrected landing
+teacher, and 5 and 2 for learned actions. The other five settings were trained
+and evaluated separately. Four qualified on both groups. With these four added
+to the 40 ms SDK policy, strict jumps rose from 29/96 to 48/96 on 16 further
+starts across all six settings. At zero delay with SDK damping the combined
+command passed 16/16. At 40 ms with SDK damping it passed 3/16. The comparison
+covers one explicit jump from perturbed standing poses.
+[Weights, cohort counts, clearance and individual trials](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-jump-actions-by-drive-20261203)
+
+To train the corrections, first export the training demonstrations described
+under “Discrete jumps with 40 ms command delay”. Use fresh output directories.
+
+```bash
+python -m pm01.hop_action_policy --policy "$POLICY" --model "$COMMAND_DIR" \
+  --sources "$COMMAND_DIR/sources.json" --landing "$LANDING_SELECTION" \
+  --demos "$DEMONSTRATION_DIR" --output "$OUT/sdk40"
+python -m pm01.hop_action_bands --policy "$POLICY" --model "$COMMAND_DIR" \
+  --sources "$COMMAND_DIR/sources.json" --output "$OUT/other-settings"
+```
+
+The first fit records the chosen stage in `selection.json`. The second writes
+per-setting weights and the list that passed both validation groups in `audit.json`.

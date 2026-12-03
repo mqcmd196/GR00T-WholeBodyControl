@@ -189,6 +189,21 @@ def replay(a):
         from pm01.fit_hop_landing import LandingCommand, load_selection
 
         landing = load_selection(landing_path, study["standing_controller"], study["command"], study["sources"])
+    action_paths = getattr(a, "action_policy", None) or []
+    if isinstance(action_paths, Path):
+        action_paths = [action_paths]
+    jump_weights, jump_hashes = {}, {}
+    if action_paths:
+        from pm01.hop_action_policy import ActionCorrection
+
+        for path in action_paths:
+            band, weights = ActionCorrection.read(
+                path, study["standing_controller"], study["sources"], study["command"]
+            )
+            if band in jump_weights:
+                raise ValueError(f"Multiple jump action policies for {band}")
+            jump_weights[band] = weights
+            jump_hashes[f"{band[0]}-{band[1]}"] = digest(path)
     joints = pitch_roll_joints(sdk)
     rows = []
     with np.load(a.model / "command.npz", allow_pickle=False) as bank:
@@ -205,6 +220,8 @@ def replay(a):
                     )
                     if landing is not None and ms == 40 and gain == "sdk":
                         controller = LandingCommand(controller, landing, sdk, resume_tracking=resume_tracking)
+                    if (ms, gain) in jump_weights:
+                        controller = ActionCorrection(jump_weights[ms, gain], actor)
                     r = simulate(sdk, cfg, controller, ref, ms // 20)
                     r.pop("velocity_xy_m_s")
                     physical = evaluate_jump(
@@ -219,6 +236,7 @@ def replay(a):
             balance=digest(a.balance) if a.balance else None,
             **({"landing_sha256": digest(landing_path)} if landing_path else {}),
             **({"resume_tracking_tick": 80} if resume_tracking else {}),
+            **({"action_policy_sha256_by_band": jump_hashes} if jump_hashes else {}),
             cases=rows,
             passed=sum(r["success"] and r["completed"] for r in rows),
             conditions=len(rows),
@@ -242,8 +260,15 @@ if __name__ == "__main__":
             adaptation.add_argument(
                 "--landing", type=Path, help="SIM landing correction trained for SDK damping at 40 ms"
             )
+            adaptation.add_argument(
+                "--action-policy",
+                type=Path,
+                action="append",
+                help="Learned jump correction from SONIC state. Repeat for each damping and delay setting.",
+            )
             cmd.add_argument(
-                "--resume-tracking", action="store_true",
+                "--resume-tracking",
+                action="store_true",
                 help="Return control to the SONIC reference policy after 1.6 s of the corrected 40 ms SDK jump",
             )
             cmd.add_argument("--seeds", type=int, nargs="+", required=True)

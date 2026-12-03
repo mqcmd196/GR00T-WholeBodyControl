@@ -111,9 +111,10 @@ def run(a):
     args = a
     pico_model = None
     if getattr(a, "pico_forecast", None):
-        from pm01.pico_forecast import PoseForecast
+        from pm01.pico_forecast import AdaptivePoseForecast, PoseForecast
 
-        pico_model = PoseForecast(a.pico_forecast)
+        predictor_type = AdaptivePoseForecast if getattr(a, "pico_adaptive", False) else PoseForecast
+        pico_model = predictor_type(a.pico_forecast)
     torch.set_num_threads(1)
     cfg = settings()
     actor = load_actor(a.policy)
@@ -173,6 +174,7 @@ def run(a):
     )
     if pico_model is not None:
         metadata["pico_forecast_sha256"] = digest(a.pico_forecast)
+        metadata["pico_adaptive"] = getattr(a, "pico_adaptive", False)
     if getattr(a, "measure_ankles", False):
         metadata["measure_ankles"] = True
     if getattr(a, "hold_planted_ankle", False):
@@ -225,6 +227,7 @@ if __name__ == "__main__":
     p.add_argument(
         "--smpl-forecast", action="store_true", help="Extrapolate unobserved SMPL frames from measured motion"
     )
+    p.add_argument("--pico-adaptive", action="store_true", help="Weight short PICO forecasts using observed errors")
     p.add_argument("--pico-forecast", type=Path, help="Learned 60 ms local-joint PICO prediction")
     p.add_argument("--smpl-lookahead", type=int, choices=range(10), default=9)
     p.add_argument(
@@ -237,6 +240,8 @@ if __name__ == "__main__":
         help="Hold only recently stationary ankles in world space during brief outages",
     )
     a = p.parse_args()
+    if a.pico_adaptive and not a.pico_forecast:
+        p.error("--pico-adaptive requires --pico-forecast")
     if a.pico_forecast and (not a.smpl or a.smpl_lookahead != 3):
         p.error("A PICO forecast requires SMPL input with 60 ms lookahead")
     if a.hold_planted_ankle and not a.tracker:
