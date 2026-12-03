@@ -17,9 +17,10 @@ LIMIT = np.array([0.20, 0.18, 0.18, 0.17, 0.22, 0.32, 0.20, 0.6, 0.65])
 
 
 class LandingCommand:
-    def __init__(self, base, parameters, sdk):
+    def __init__(self, base, parameters, sdk, *, resume_tracking=False):
         self.base = base
         self.parameters = parameters
+        self.resume_tracking = resume_tracking
         self.touchdown = None
         self.air = 0
         self.landing = False
@@ -31,6 +32,9 @@ class LandingCommand:
             raise ValueError("Expected bilateral EDU hip, knee and ankle joints")
 
     def at(self, obs, ref, t, data, sdk):
+        if self.resume_tracking and t >= 80:
+            # The simulator carries the same proprioceptive history and pending commands across this switch.
+            return self.base.actor(obs).reshape(-1)
         out = self.base.at(obs, ref, t, data, sdk).numpy()
         if t < 11:
             return torch.from_numpy(out)

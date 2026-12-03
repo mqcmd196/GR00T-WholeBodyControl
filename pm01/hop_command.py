@@ -181,6 +181,9 @@ def replay(a):
         ):
             raise ValueError("Invalid feedback gains or incompatible hop command")
     landing_path = getattr(a, "landing", None)
+    resume_tracking = getattr(a, "resume_tracking", False)
+    if resume_tracking and landing_path is None:
+        raise ValueError("Resuming reference tracking after landing requires a fitted jump correction")
     landing = None
     if landing_path is not None:
         from pm01.fit_hop_landing import LandingCommand, load_selection
@@ -201,7 +204,7 @@ def replay(a):
                         else Command(actor, standing, bank, ms)
                     )
                     if landing is not None and ms == 40 and gain == "sdk":
-                        controller = LandingCommand(controller, landing, sdk)
+                        controller = LandingCommand(controller, landing, sdk, resume_tracking=resume_tracking)
                     r = simulate(sdk, cfg, controller, ref, ms // 20)
                     r.pop("velocity_xy_m_s")
                     physical = evaluate_jump(
@@ -215,6 +218,7 @@ def replay(a):
             command=study["command"],
             balance=digest(a.balance) if a.balance else None,
             **({"landing_sha256": digest(landing_path)} if landing_path else {}),
+            **({"resume_tracking_tick": 80} if resume_tracking else {}),
             cases=rows,
             passed=sum(r["success"] and r["completed"] for r in rows),
             conditions=len(rows),
@@ -237,6 +241,10 @@ if __name__ == "__main__":
             adaptation.add_argument("--balance", type=Path, help="Fitted SIM pitch and roll feedback selection")
             adaptation.add_argument(
                 "--landing", type=Path, help="SIM landing correction trained for SDK damping at 40 ms"
+            )
+            cmd.add_argument(
+                "--resume-tracking", action="store_true",
+                help="Return control to the SONIC reference policy after 1.6 s of the corrected 40 ms SDK jump",
             )
             cmd.add_argument("--seeds", type=int, nargs="+", required=True)
     a = p.parse_args()

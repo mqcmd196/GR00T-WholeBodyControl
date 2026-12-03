@@ -742,6 +742,13 @@ sources, the fitted `--selection` and `--fit-protocol`, and a fresh `--first-see
 `--count` and `--output`. The manifest records each attempted start, the strict physical
 outcome and the geometry check for each exported motion.
 
+To return to ordinary SONIC reference tracking during the standing phase, add
+`--resume-tracking` to `hop_command replay` alongside `--landing`. On two successful
+training starts, switching after 1.2 s produced measurable clearance but both landings failed.
+Switching after 1.6 s preserved both landings and the standing hold. With this timing
+fixed, two additional 16-start validation groups at 40 ms SDK damping changed from
+0/16 and 1/16 to 1/16 and 1/16. Both modes still miss most perturbed jumps.
+
 ### Short-buffer PICO full-body replay
 
 For a local PICO-format recording containing SMPL-24 joint positions and root quaternions,
