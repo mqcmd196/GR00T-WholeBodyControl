@@ -1,0 +1,183 @@
+"""Compare three measured poses with ankle-inclusive SMPL-24 replay on paired SDK rollouts."""
+
+import argparse
+from concurrent.futures import ProcessPoolExecutor
+import csv
+import multiprocessing
+from pathlib import Path
+import tempfile
+
+import joblib
+import mujoco
+import numpy as np
+from omegaconf import OmegaConf
+import torch
+
+from pm01.bones_retarget import G1_XML, load_csv
+from pm01.evaluate import SDKWalk, build_references, settings, simulate
+from pm01.headset_reference import ReferenceReplay, load, tracker_recording
+from pm01.modalities import ModeController, Replay, human_recording, load_actor
+from pm01.paths import CONFIG, SDK, digest, read, write
+from pm01.pico_recording import pose_frames
+from pm01.smpl_stream import buffered_packets
+
+
+def full_body_agent(row, n):
+    local, quat = human_recording(args.smpl_dir / (row["key"] + ".pkl"))
+    if len(local) < n - 2 or (n != 500 and abs(len(local) - n) > 2):
+        raise ValueError("Unpaired SMPL " + row["key"])
+    local, quat = local[:n], quat[:n]
+    with tempfile.TemporaryDirectory() as tmp:
+        recording = Path(tmp) / "pose_000000.npz"
+        np.savez(recording, smpl_joints=local, body_quat_w=quat, frame_index=np.arange(len(local)))
+        windows = list(buffered_packets(pose_frames(recording)))
+    np.testing.assert_array_equal(np.stack([p["local_joints"][0] for p in windows]), local)
+    packets = {k: np.stack([p[k] for p in windows]) for k in ("local_joints", "root_wxyz")}
+    return Replay(smpl, "smpl_stream", packets)
+
+
+@torch.inference_mode()
+def evaluate(row):
+    ref = refs[row["key"]]
+    n = len(ref["future"])
+    sdk = SDKWalk(cfg)
+    if args.tracker:
+        path = args.bones / row["source"]
+        if digest(path) != row["sha256"]:
+            raise ValueError("Unexpected source digest " + row["key"])
+        q = load_csv(path, gnames)[0]
+        if len(q) < n - 2 or (n != 500 and abs(len(q) - n) > 2):
+            raise ValueError("Unpaired source " + row["key"])
+        xyz, rotations = tracker_recording(q[:n], g, ankles=getattr(tracker, "ankles", False))
+        replay = ReferenceReplay(actor, tracker, xyz, rotations)
+    else:
+        replay = full_body_agent(row, n)
+    nominal = sdk.kd.copy()
+    cases = []
+    for damping, gain in (("nominal", nominal), ("sdk", nominal.clip(*clamp))):
+        sdk.kd = gain
+        for delay in (0, 20, 40):
+            result = simulate(sdk, cfg, replay, ref, delay // 20, record_arms=True)
+            result.pop("velocity_xy_m_s")
+            cases.append(
+                dict(
+                    clip=row["key"],
+                    subject=row["subject"],
+                    damping=damping,
+                    delay_ms=delay,
+                    duration_s=n / 50,
+                    **result,
+                )
+            )
+    return cases
+
+
+def run(a):
+    global args, actor, tracker, smpl, cfg, g, gnames, clamp, refs
+    args = a
+    torch.set_num_threads(1)
+    cfg = settings()
+    actor = load_actor(a.policy)
+    g = mujoco.MjModel.from_xml_path(str(G1_XML))
+    gnames = [g.joint(i).name for i in range(1, g.njnt)]
+    clamp = OmegaConf.load(
+        SDK / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml"
+    ).joint_override_converter_param.damping_clamp
+    if a.tracker:
+        tracker = load(a.tracker)
+    else:
+        state = torch.load(a.smpl, map_location="cpu", weights_only=True)
+        if state["controller"] != digest(a.policy) or state["mode"] != "smpl":
+            raise ValueError("SMPL weights do not match this controller")
+        smpl = ModeController(actor, "smpl")
+        smpl.load_adapter(state)
+        smpl.eval()
+    plan = read(a.plan)
+    if a.split == "development":
+        with (CONFIG / "motions.tsv").open() as f:
+            catalog = {r["key"]: r for r in csv.DictReader(f, delimiter="\t") if r["split"] == "validation"}
+        rows = [catalog[k] for k in plan[a.split]]
+        data = joblib.load(a.library, mmap_mode="r")
+        with tempfile.TemporaryDirectory() as folder:
+            refs = build_references(cfg, Path(folder), {r["key"]: data[r["key"]] for r in rows})
+    elif a.split == "recordings":
+        rows = plan[a.split]
+        clips = {}
+        for row in rows:
+            file = a.clips / (row["key"] + ".pkl")
+            receipt = read(file.with_suffix(".json"))
+            if not receipt["accepted"] or digest(file) != receipt["sha256"]:
+                raise ValueError("Invalid original full-length reference " + row["key"])
+            clips[row["key"]] = joblib.load(file)
+        with tempfile.TemporaryDirectory() as folder:
+            refs = build_references(cfg, Path(folder), clips)
+    else:
+        rows = plan[a.split]
+        refs = {r["key"]: joblib.load(a.refs / (r["key"] + ".pkl"))["reference"] for r in rows}
+    missing = [r["key"] for r in rows if a.smpl and not (a.smpl_dir / (r["key"] + ".pkl")).is_file()]
+    rows = [r for r in rows if r["key"] not in missing]
+    if not rows:
+        raise ValueError("No paired inputs available")
+    metadata = dict(
+        split=a.split,
+        buffer_ms=180,
+        policy_sha256=digest(a.policy),
+        input_weights_sha256=digest(a.tracker or a.smpl),
+        plan_sha256=digest(a.plan),
+        input=("head_hands_and_ankles" if getattr(tracker, "ankles", False) else "head_and_hands")
+        if a.tracker
+        else "simulated_pico_smpl24",
+        missing_recordings=missing,
+        independent_test_used=False,
+    )
+    partial = a.output.with_suffix(".partial.json")
+    cases = []
+    if partial.exists():
+        previous = read(partial)
+        if any(previous.get(k) != v for k, v in metadata.items()):
+            raise ValueError("Partial results do not match the current experiment")
+        cases = previous["cases"]
+        completed = {r["clip"] for r in cases}
+        expected = {(gain, delay) for gain in ("nominal", "sdk") for delay in (0, 20, 40)}
+        for key in completed:
+            subset = [r for r in cases if r["clip"] == key]
+            if len(subset) != 6 or {(r["damping"], r["delay_ms"]) for r in subset} != expected:
+                raise ValueError("Incomplete paired physics results for " + key)
+        if not completed.issubset({r["key"] for r in rows}):
+            raise ValueError("Unexpected clip in partial results")
+        rows = [r for r in rows if r["key"] not in completed]
+    a.output.parent.mkdir(parents=True, exist_ok=True)
+    with ProcessPoolExecutor(max_workers=a.workers, mp_context=multiprocessing.get_context("fork")) as pool:
+        for group in pool.map(evaluate, rows):
+            cases.extend(group)
+            print(group[0]["clip"], sum(r["completed"] for r in group), flush=True)
+            write(partial, dict(cases=cases, **metadata))
+    summary = dict(
+        completed=sum(r["completed"] for r in cases),
+        conditions=len(cases),
+        mean_s=float(np.mean([r["survival_s"] for r in cases])),
+    )
+    write(a.output, dict(summary=summary, cases=cases, **metadata))
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    for name in ("policy", "plan", "output", "bones"):
+        p.add_argument("--" + name, type=Path, required=True)
+    for name in ("refs", "library", "smpl-dir", "clips"):
+        p.add_argument("--" + name, type=Path)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--smpl", type=Path)
+    mode.add_argument("--tracker", type=Path)
+    p.add_argument("--split", choices=("development", "confirmation", "recordings"), required=True)
+    p.add_argument("--workers", type=int, default=2)
+    a = p.parse_args()
+    if (
+        (a.split == "development" and not a.library)
+        or (a.split == "confirmation" and not a.refs)
+        or (a.smpl and not a.smpl_dir)
+        or (a.split == "recordings" and not a.clips)
+        or a.workers < 1
+    ):
+        p.error("Missing input for this split or modality, or invalid worker count")
+    run(a)

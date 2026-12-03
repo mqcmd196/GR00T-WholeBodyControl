@@ -274,6 +274,16 @@ def main():
         type=Path,
         help="Play a precomputed native forward run without loading a gait teacher",
     )
+    p.add_argument(
+        "--causal-commands",
+        action="store_true",
+        help="Switch speed and course on arrival, retaining simulated state and planning from the active command",
+    )
+    p.add_argument(
+        "--slowdown-calibration",
+        type=Path,
+        help="Training slowdown report for causal commands on a different package",
+    )
     p.add_argument("--native-gait", type=Path, help="Use the native PM01 forward running reference")
     p.add_argument("--native-prior", type=Path, help="Trained speed prior for --native-gait")
     p.add_argument(
@@ -322,6 +332,30 @@ def main():
     os.environ["PM01_WORK"] = str(args.work.resolve())
     if args.sdk:
         os.environ["PM01_SDK"] = str(args.sdk.resolve())
+    if args.slowdown_calibration and not args.causal_commands:
+        p.error("--slowdown-calibration requires --causal-commands")
+    if args.causal_commands:
+        if not (args.repeat_stride and args.course_calibration and args.official_run_start and args.command):
+            p.error("Causal commands require a calibrated repeated stride, --official-run-start and --command")
+        if any(not np.isclose(heading, facing) for _, _, heading, facing in args.command):
+            p.error("A running command requires the facing direction to follow its course")
+        from pm01.run_command_series import run as run_series
+
+        run_series(
+            argparse.Namespace(
+                policy=args.policy,
+                reference=args.run_reference,
+                calibration=args.course_calibration,
+                command=[(duration, speed, np.degrees(heading)) for duration, speed, heading, _ in args.command],
+                seed=args.standing_perturbation_seed,
+                output=args.output,
+                fixed_turn_time=False,
+                compensate_delay=False,
+                bank_turn=True,
+                slowdown_calibration=args.slowdown_calibration,
+            )
+        )
+        return
     run(args)
 
 

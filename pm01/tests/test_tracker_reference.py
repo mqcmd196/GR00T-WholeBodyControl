@@ -63,3 +63,24 @@ def test_reference_command_preserves_robot_token_layout_and_world_heading():
         p[:, 54:].ravel(),
     ]
     np.testing.assert_allclose(token.flatten(), expected, atol=2e-6)
+
+
+@pytest.mark.parametrize("ankles", [False, True])
+def test_extended_sensor_stream_matches_offline_and_rejects_wrong_sensor_count(ankles):
+    from pm01.headset_reference import LONG_OFFSETS, OFFSETS
+
+    rng = np.random.default_rng(816)
+    n = 115
+    count = 5 if ankles else 3
+    xyz = rng.normal(size=(n, count, 3))
+    quat = Rotation.random(n * count, random_state=rng).as_quat().reshape(n, count, 4)
+    packets = [dict(frame=i, openxr_position=xyz[i], openxr_xyzw=quat[i]) for i in range(n)]
+    offsets = OFFSETS if ankles else LONG_OFFSETS
+    a = list(buffered_packets(packets, ankles=ankles, offsets=offsets))
+    world = TO_ROBOT.apply(xyz.reshape(-1, 3)).reshape(xyz.shape)
+    rotations = (TO_ROBOT * Rotation.from_quat(quat.reshape(-1, 4)) * TO_ROBOT.inv()).as_quat().reshape(quat.shape)
+    expected = features(world, rotations, offsets)
+    np.testing.assert_allclose([r["tracker_features"] for r in a], expected, atol=2e-6)
+    assert a[100]["latest_input_frame"] == 109
+    with pytest.raises(ValueError, match="tracker count"):
+        list(buffered_packets(packets, ankles=not ankles))

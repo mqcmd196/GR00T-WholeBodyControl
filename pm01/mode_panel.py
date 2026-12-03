@@ -97,12 +97,20 @@ def run(a):
                 raise ValueError("Headset adapter does not match the robot controller")
             controller.load_adapter(checkpoint)
             controllers[name] = controller.eval()
-    tracker_fit = None
-    if getattr(a, "tracker_reference", None):
+    tracker_fits = {}
+    sources = {"headset_reference":getattr(a,"tracker_reference",None),
+               "ankle_reference":getattr(a,"ankle_reference",None)}
+    if any(sources.values()):
         from pm01.headset_reference import ReferenceReplay, load, tracker_recording
 
-        tracker_fit = load(a.tracker_reference)
-        controllers["headset_reference"] = robot
+        for label,path in sources.items():
+            if path is None:
+                continue
+            fit=load(path)
+            if bool(getattr(fit,"ankles",False))!=(label=="ankle_reference"):
+                raise ValueError("Tracker weight sensor count mismatches the requested evaluation")
+            tracker_fits[label]=fit
+            controllers[label]=robot
     clipdict = {r["key"]: data[r["key"]] for r in rows}
     with tempfile.TemporaryDirectory() as tmp:
         refs = build_references(cfg, Path(tmp), clipdict)
@@ -166,9 +174,9 @@ def run(a):
             for name, ctl in controllers.items():
                 if name.startswith("smpl") and "smpl" not in packets:
                     continue
-                if name == "headset_reference":
-                    xyz, rotations = tracker_recording(q, g)
-                    agent = ReferenceReplay(robot, tracker_fit, xyz, rotations)
+                if name in tracker_fits:
+                    xyz, rotations = tracker_recording(q, g, ankles=name=="ankle_reference")
+                    agent = ReferenceReplay(robot, tracker_fits[name], xyz, rotations)
                 elif name == "robot":
                     agent = ctl
                 elif a.smpl_stream_only and name != "smpl_aligned":
@@ -186,7 +194,7 @@ def run(a):
                                 agent,
                                 refs[key],
                                 delay // 20,
-                                record_arms=bool(tracker_fit),
+                                record_arms=bool(tracker_fits),
                             )
                         result.pop("velocity_xy_m_s")
                         cases.append(
@@ -234,8 +242,9 @@ def run(a):
                     ]
                     if path
                 },
-                tracker_reference_sha256=digest(a.tracker_reference) if tracker_fit else None,
-                tracker_reference_buffer_ms=180 if tracker_fit else None,
+                tracker_reference_sha256=digest(a.tracker_reference) if sources["headset_reference"] else None,
+                tracker_reference_buffer_ms=180 if tracker_fits else None,
+                ankle_reference_sha256=digest(a.ankle_reference) if sources["ankle_reference"] else None,
                 virtual_vr=True,
                 vr_lower_body={
                     "vr_aligned": "source G1 leg reference",
@@ -289,6 +298,7 @@ def main():
     )
     p.add_argument("--sdk", type=Path)
     p.add_argument("--tracker-adapter", type=Path)
+    p.add_argument("--ankle-reference",type=Path,help="Evaluate a five-tracker estimator with measured ankles")
     p.add_argument("--tracker-only", action="store_true")
     p.add_argument(
         "--tracker-reference",

@@ -38,19 +38,40 @@ def stand_pose(names):
     return np.array([lookup[n] for n in names])
 
 
+class SDKReferences:
+    """Keep the serial simulator's immutable skeleton and meshes across forecasts for the same motion keys."""
+
+    def __init__(self, cfg):
+        cmd = cfg.manager_env.commands.motion
+        lib_cfg = OmegaConf.create(OmegaConf.to_container(cmd.motion_lib_cfg))
+        mapping = read(CONFIG / "ordering.json")
+        for key, value in mapping.items():
+            if key != "isaaclab_joints":
+                lib_cfg[key] = value
+        lib_cfg.body_indexes_data = [mapping["isaaclab_joints"].index(key) for key in cmd.body_names]
+        lib_cfg.randomize_heading = lib_cfg.adaptive_sampling.enable = False
+        self.config = lib_cfg
+        self.library = None
+        self.keys = None
+
+    def build(self, folder, packed):
+        path = folder / "development.pkl"
+        joblib.dump(packed, path)
+        self.config.motion_file = str(path)
+        keys = tuple(packed)
+        if self.library is None or keys != self.keys:
+            self.library = MotionLibRobot(self.config, len(packed), "cpu")
+            self.keys = keys
+        else:
+            self.library.load_data(str(path))
+        return reference_arrays(self.library, packed)
+
+
 def build_references(cfg, folder, packed):
-    path = folder / "development.pkl"
-    joblib.dump(packed, path)
-    cmd = cfg.manager_env.commands.motion
-    lib_cfg = OmegaConf.create(OmegaConf.to_container(cmd.motion_lib_cfg))
-    lib_cfg.motion_file = str(path)
-    mapping = read(CONFIG / "ordering.json")
-    for key, value in mapping.items():
-        if key != "isaaclab_joints":
-            lib_cfg[key] = value
-    lib_cfg.body_indexes_data = [mapping["isaaclab_joints"].index(key) for key in cmd.body_names]
-    lib_cfg.randomize_heading = lib_cfg.adaptive_sampling.enable = False
-    lib = MotionLibRobot(lib_cfg, len(packed), "cpu")
+    return SDKReferences(cfg).build(folder, packed)
+
+
+def reference_arrays(lib,packed):
     lib.load_all_motions()
     refs = {}
     assert set(lib.curr_motion_keys) == set(packed)
@@ -353,7 +374,8 @@ def simulate(
     record_root=False,
     record_flight=False,
     flight_start=150,
-    record_arms=False
+    record_arms=False,
+    reference_for_tick=None,
 ):
     terms = cfg.manager_env.terminations
     assert (
@@ -370,7 +392,10 @@ def simulate(
     flight = []
     arm_errors = []
     floor = sdk.m.geom("floor").id
-    for t, z in enumerate(ref["root_pos_w"][:steps, 2]):
+    for t in range(len(ref["root_pos_w"][:steps])):
+        if reference_for_tick is not None:
+            ref = reference_for_tick(t)
+        z = ref["root_pos_w"][t, 2]
         ema = 0.9 * ema + 0.1 * float(z)
         obs = sdk.observations(data, ref, t, previous, hist)
         previous = (

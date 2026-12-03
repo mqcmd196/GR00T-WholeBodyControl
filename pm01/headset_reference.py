@@ -1,8 +1,8 @@
 """Learn a PM01 reference from buffered head and hand poses on paired training subjects."""
 
 import argparse
-import csv
 from collections import deque
+import csv
 from pathlib import Path
 
 import joblib
@@ -15,34 +15,51 @@ from pm01.headset import HISTORY, TO_ROBOT, measurements
 
 PREVIEW = 9
 OFFSETS = HISTORY + PREVIEW
+LONG_OFFSETS = np.r_[[-99, -84, -69, -54, -42, -33, -24], OFFSETS]
 
 
-def tracker_recording(q, model):
-    """Extract three world-space sensors. Do not expose source legs or pelvis to the learner."""
+def tracker_recording(q, model, ankles=False):
+    """Extract world-space head and hand sensors, optionally including the two ankle trackers."""
     import mujoco
 
     data = mujoco.MjData(model)
-    bodies = [
-        model.body(n).id for n in ("left_wrist_yaw_link", "right_wrist_yaw_link", "torso_link")
-    ]
+    bodies = [model.body(n).id for n in ("left_wrist_yaw_link", "right_wrist_yaw_link", "torso_link")]
     offsets = np.array([[0.18, -0.025, 0], [0.18, 0.025, 0], [0, 0, 0.35]])
-    xyz = np.empty((len(q), 3, 3))
-    quat = np.empty((len(q), 3, 4))
+    if ankles:
+        bodies.extend(model.body(side + "_ankle_roll_link").id for side in ("left", "right"))
+        offsets = np.vstack([offsets, np.zeros((2, 3))])
+    xyz = np.empty((len(q), len(bodies), 3))
+    quat = np.empty((len(q), len(bodies), 4))
     for i, pose in enumerate(q):
         data.qpos[:] = pose
         mujoco.mj_kinematics(model, data)
-        xyz[i] = data.xpos[bodies] + np.einsum(
-            "nij,nj->ni", data.xmat[bodies].reshape(3, 3, 3), offsets
-        )
+        xyz[i] = data.xpos[bodies] + np.einsum("nij,nj->ni", data.xmat[bodies].reshape(-1, 3, 3), offsets)
         quat[i] = data.xquat[bodies][:, [1, 2, 3, 0]]
     return xyz, quat
 
 
-def features(xyz, quat):
-    frame, _ = measurements(xyz, quat)
-    return frame[np.clip(np.arange(len(frame))[:, None] + OFFSETS, 0, len(frame) - 1)].reshape(
-        -1, 310
-    )
+def tracker_measurements(xyz, quat, previous=None):
+    if xyz.ndim != 3 or xyz.shape[1:] not in ((3, 3), (5, 3)) or quat.shape != (*xyz.shape[:2], 4):
+        raise ValueError("Expected head/hand poses or head/hand and both ankle poses")
+    if not np.isfinite(xyz).all() or not np.isfinite(quat).all():
+        raise ValueError("Nonfinite tracker pose")
+    frame, previous = measurements(xyz[:, :3], quat[:, :3], previous)
+    if xyz.shape[1] == 5:
+        yaw = head_yaw(quat[:, 2])
+        heading = Rotation.from_euler("z", np.repeat(-yaw, 2))
+        feet = xyz[:, 3:].copy()
+        feet[:, :, :2] -= xyz[:, 2:3, :2]
+        local = heading.apply(feet.reshape(-1, 3)).reshape(len(xyz), 6)
+        axes = (
+            (heading * Rotation.from_quat(quat[:, 3:].reshape(-1, 4))).as_matrix()[:, :, :2].reshape(len(xyz), 12)
+        )
+        frame = np.column_stack([frame, local, axes]).astype("f")
+    return frame, previous
+
+
+def features(xyz, quat, offsets=OFFSETS):
+    frame, _ = tracker_measurements(xyz, quat)
+    return frame[np.clip(np.arange(len(frame))[:, None] + offsets, 0, len(frame) - 1)].reshape(len(frame), -1)
 
 
 def head_yaw(quat):
@@ -50,15 +67,15 @@ def head_yaw(quat):
     return np.arctan2(direction[..., 1], direction[..., 0])
 
 
-def buffered_packets(packets, scale=1.0):
+def buffered_packets(packets, scale=1.0, *, ankles=False, offsets=OFFSETS):
     """Yield frame t after at most nine subsequent packets; repeat the endpoint on EOF."""
-    window = deque(maxlen=int(OFFSETS[-1] - OFFSETS[0] + 1))
+    window = deque(maxlen=int(offsets[-1] - offsets[0] + 1))
     pending = deque()
     previous = None
 
     def take(latest):
         packet, yaw = pending.popleft()
-        x = np.asarray(window)[OFFSETS - OFFSETS[0]].ravel()
+        x = np.asarray(window)[offsets - offsets[0]].ravel()
         return {**packet, "tracker_features": x, "tracker_yaw": yaw, "latest_input_frame": latest}
 
     for i, packet in enumerate(packets):
@@ -66,7 +83,11 @@ def buffered_packets(packets, scale=1.0):
             raise ValueError("Expected contiguous 50 Hz tracker packets starting at zero")
         xyz = TO_ROBOT.apply(packet["openxr_position"]) * scale
         rot = (TO_ROBOT * Rotation.from_quat(packet["openxr_xyzw"]) * TO_ROBOT.inv()).as_quat()
-        v, previous = measurements(xyz[None], rot[None], previous)
+        if xyz.shape != (5 if ankles else 3, 3):
+            raise ValueError(
+                "Unexpected tracker count. Supply left hand, right hand, head, then both ankles if required."
+            )
+        v, previous = tracker_measurements(xyz[None], rot[None], previous)
         if not window:
             window.extend([v[0]] * (window.maxlen - 1))
         window.append(v[0])
@@ -81,25 +102,23 @@ def buffered_packets(packets, scale=1.0):
 
 
 class ReferenceFit(nn.Module):
-    def __init__(self):
+    def __init__(self, input_size=310):
         super().__init__()
+        self.ankles = input_size == 490
+        self.offsets = LONG_OFFSETS if input_size == len(LONG_OFFSETS) * 31 else OFFSETS
         self.net = nn.Sequential(
-            nn.Linear(310, 512),
+            nn.Linear(input_size, 512),
             nn.LayerNorm(512),
             nn.SiLU(),
             nn.Linear(512, 512),
             nn.SiLU(),
             nn.Linear(512, 630),
         )
-        for name, size in (("x_mean", 310), ("x_scale", 310), ("y_mean", 630), ("y_scale", 630)):
-            self.register_buffer(
-                name, torch.zeros(size) if name.endswith("mean") else torch.ones(size)
-            )
+        for name, size in (("x_mean", input_size), ("x_scale", input_size), ("y_mean", 630), ("y_scale", 630)):
+            self.register_buffer(name, torch.zeros(size) if name.endswith("mean") else torch.ones(size))
 
     def forward(self, x):
-        return (
-            self.net(((x - self.x_mean) / self.x_scale).clamp(-8, 8)) * self.y_scale + self.y_mean
-        )
+        return self.net(((x - self.x_mean) / self.x_scale).clamp(-8, 8)) * self.y_scale + self.y_mean
 
     @staticmethod
     def command(prediction, yaw, base, prop, actor):
@@ -119,7 +138,9 @@ class ReferenceReplay:
         self.actor = actor
         self.model = model
         with torch.inference_mode():
-            self.predictions = model(torch.from_numpy(features(xyz, rotations)))
+            self.predictions = model(
+                torch.from_numpy(features(xyz, rotations, getattr(model, "offsets", OFFSETS)))
+            )
         self.headings = head_yaw(rotations[:, 2])
 
     def at(self, obs, ref, t, data, sdk):
@@ -254,16 +275,30 @@ def fit(a):
 
 def load(path):
     from omegaconf import OmegaConf
+
     from pm01.paths import CONFIG
 
     state = torch.load(path, map_location="cpu", weights_only=True)
-    if state["format"] != "pm01-three-point-reference-v1":
-        raise ValueError("Unsupported three-point reference estimator")
+    if state["format"] not in (
+        "pm01-three-point-reference-v1",
+        "pm01-tracker-retrieval-v1",
+        "pm01-five-point-reference-v1",
+        "pm01-long-headset-reference-v1",
+    ):
+        raise ValueError("Unsupported tracker reference estimator")
     cfg = OmegaConf.load(CONFIG / "training.yaml")
     if list(cfg.algo.config.actor.backbone.joint_names) != state["order"]:
         raise ValueError("Tracker target joint order does not match the configured SONIC actor")
-    model = ReferenceFit()
+    model = ReferenceFit(
+        {"pm01-five-point-reference-v1": 490, "pm01-long-headset-reference-v1": len(LONG_OFFSETS) * 31}.get(
+            state["format"], 310
+        )
+    )
     model.load_state_dict(state["model"])
+    if state["format"] == "pm01-tracker-retrieval-v1":
+        from pm01.tracker_retrieval import RetrievedReference
+
+        return RetrievedReference(model, state).eval()
     return model.eval()
 
 

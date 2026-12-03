@@ -185,14 +185,116 @@ def prepare_course(work, policy, packed, output):
     )
 
 
+def prepare_command_calibration(work, policy, reference, course):
+    """Calibrate the slow course for a newly trained controller, then score a continuous command sequence."""
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    from pm01.paths import digest, read, write
+    from pm01.run_command_series import slowdown_bias
+
+    if not course.is_file():
+        return
+    signatures = dict(
+        policy_sha256=digest(policy), reference_sha256=digest(reference), calibration_sha256=digest(course)
+    )
+    folder = course.parent / ("command-audit-" + signatures["policy_sha256"][:12])
+    folder.mkdir(exist_ok=True)
+    fit = folder / "slowdown.json"
+    score = folder / "sequence.json"
+    stamp = folder / "decision.json"
+    sources = {
+        name: digest(Path(__file__).with_name(name + ".py"))
+        for name in (
+            "run_command_series",
+            "run_turn_probe",
+            "run_course",
+            "run_stride",
+            "sim",
+            "evaluate",
+            "plant",
+        )
+    }
+    if stamp.is_file():
+        saved = read(stamp)
+        if (
+            saved.get("signatures") == signatures
+            and saved.get("sources") == sources
+            and fit.is_file()
+            and saved.get("fit_sha256") == digest(fit)
+            and (not saved.get("score_sha256") or score.is_file() and saved["score_sha256"] == digest(score))
+        ):
+            return
+    env = {**os.environ, "PM01_WORK": str(work)}
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pm01.run_turn_probe",
+            "--policy",
+            str(policy),
+            "--reference",
+            str(reference),
+            "--calibration",
+            str(course),
+            "--seed",
+            "745000",
+            "--slowdown",
+            "--output",
+            str(fit),
+        ],
+        check=True,
+        env=env,
+    )
+    outcome = dict(signatures=signatures, sources=sources, fit_sha256=digest(fit), accepted=False)
+    try:
+        slowdown_bias(fit, signatures)
+    except ValueError as exc:
+        write(stamp, {**outcome, "fit_rejection": str(exc)})
+        return
+    schedule = ((5, 2.2, 0), (5, 2.2, 30), (5, 1.4, 30), (6, 1.4, -20), (5, 0, -20), (8, 2.2, 0))
+    command = [
+        sys.executable,
+        "-m",
+        "pm01.sim",
+        "--work",
+        str(work),
+        "--mode",
+        "planner",
+        "--policy",
+        str(policy),
+        "--run-reference",
+        str(reference),
+        "--course-calibration",
+        str(course),
+        "--slowdown-calibration",
+        str(fit),
+        "--repeat-stride",
+        "--official-run-start",
+        "--causal-commands",
+        "--standing-perturbation-seed",
+        "745013",
+        "--output",
+        str(score),
+    ]
+    for duration, speed, heading in schedule:
+        radians = str(float(np.deg2rad(heading)))
+        command.extend(["--command", str(duration), str(speed), radians, radians])
+    subprocess.run(command, check=True, env=env)
+    rows = read(score)["cases"]
+    write(
+        stamp,
+        {**outcome, "score_sha256": digest(score), "accepted": len(rows) == 6 and all(r["passed"] for r in rows)},
+    )
+
+
 if __name__ == "__main__":
     import argparse
     from pathlib import Path
     from pm01.paths import read, write
 
-    p = argparse.ArgumentParser(
-        description="Calibrate PM01 reference heading on six running trials"
-    )
+    p = argparse.ArgumentParser(description="Calibrate PM01 reference heading on six running trials")
     p.add_argument("--report", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     a = p.parse_args()

@@ -23,11 +23,50 @@ python -m pm01.vr_input --input virtual --seconds 6 | \
     --mode headset --tracker-reference "$PM01_WORK/modes/headset-reference.pt"
 ```
 
-The running command holds the official standing posture for two seconds, performs a one-second handover and runs for the requested duration. A native PM01 gait model generated the reference before playback. SONIC alone supplies the simulated motor commands. The 10-second benchmark passed all 48 combinations of eight perturbed physical starting poses, 0/20/40 ms external latency and two damping profiles. A one-tick minimum transit adds 20 ms at zero external latency. For longer commands the reference repeats a matched steady stride with a six-frame blend. The uncorrected repeated stride accumulated 15–17 m of lateral travel in 30 seconds. A fixed heading correction calibrated on those six nominal-stand training rollouts reduced the maximum lateral deviation to 1.32–1.48 m in 24 further trials from four perturbed standing poses. All 24 completed the 30-second command. Forward speed after acceleration had a median of 2.15–2.19 m/s and a tenth percentile of 2.00–2.07 m/s. The report includes achieved XY displacement and maximum cross-track deviation. This preset supports forward running. Stopping and turning require separate evaluation.
+The running command holds the official standing posture for two seconds, performs a one-second handover and runs for the requested duration. A native PM01 gait model generated the reference before playback. SONIC alone supplies the simulated motor commands. The 10-second benchmark passed all 48 combinations of eight perturbed physical starting poses, 0/20/40 ms external latency and two damping profiles. A one-tick minimum transit adds 20 ms at zero external latency. For longer commands the reference repeats a matched steady stride with a six-frame blend. The uncorrected repeated stride accumulated 15–17 m of lateral travel in 30 seconds. A fixed heading correction calibrated on those six nominal-stand training rollouts reduced the maximum lateral deviation to 1.32–1.48 m in 24 further trials from four perturbed standing poses. All 24 completed the 30-second command. Forward speed after acceleration had a median of 2.15–2.19 m/s and a tenth percentile of 2.00–2.07 m/s. The report includes achieved XY displacement and maximum cross-track deviation. The single-command preset covers forward running. The command-sequence results below cover turning and stopping.
 
 The headset estimator receives left hand, right hand and head poses at 50 Hz. It uses nine subsequent measured packets (180 ms) to infer PM01 joint targets and root motion, then feeds them to the robot-reference encoder. Playback emits the input frame numbers actually consumed. The selected estimator was fitted on 345,600 frames from 3,600 training clips and 224 people. On 16 further validation clips it completed 42/96 physics conditions compared with 26/96 for the causal headset adapter. Mean tracking time rose from 4.58 to 5.50 s. On the frames both controllers tracked, the pelvis-relative distal arm position RMSE fell from 3.84 to 3.51 cm. The operational virtual headset walking and hand-position mode remains available with `--legs planner --hands position --adapter ...`. [Validation, simulator inputs and video](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-fast-vr-20261202)
 
 `python -m pm01 --features all` fits the buffered estimator from the training subjects and scores the selected robot controller on virtual tracker recordings. The speed recipe (`--speed-teacher`) builds the native running reference from the accepted gait teacher and runs the selected SONIC in MuJoCo. The reference and tracker estimator are copied into `--arm-height-output` when present. The combined recipe then calibrates the course on the exported controller and writes `references/run-course.json` after verifying the 30-second command at four other starting poses. Full-scale physical performance depends on the particular trained controller.
+
+### Foot trackers and changes of running command
+
+The five-tracker estimator consumes world-space poses in the order **left hand, right hand, head, left ankle, right ankle**. All five poses share an OpenXR tracking origin. Each frame carries positions in metres and xyzw quaternions. It uses the same 180 ms input buffer as the three-tracker estimator. Keep the original three-tracker weights for a headset and two controllers. The PICO publisher's pelvis-local 24-joint recordings use the separate SMPL input path. Download the ankle estimator and slowdown calibration into the prepared bundle:
+
+```bash
+python - <<'PYTHON'
+import os
+import wandb
+run = wandb.Api().run("obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/pm01-support-commands-20261203")
+for path in ["modes/five-point-reference.pt", "references/run-slowdown.json"]:
+    run.file(path).download(root=os.environ["PM01_WORK"], replace=True)
+PYTHON
+```
+
+Replay a recording with both ankles measured:
+
+```bash
+python -m pm01.vr_input --input bones --csv "$BONES_CSV" --ankles --seconds 6 |
+  python -m pm01.live --work "$PM01_WORK" --policy "$PM01_WORK/controller/last.pt" \
+    --mode headset --tracker-reference "$PM01_WORK/modes/five-point-reference.pt"
+```
+
+The 7,000-update five-point fit used 345,600 sampled frames from 3,600 training recordings and 228 people. Compared with the packaged three-point estimator it completed 78 vs 42 of 96 development conditions, 42 vs 24 of 72 additional conditions, and 36 vs 18 of 54 conditions from nine further people. The six conditions per clip are two damping profiles and three command delays. In the 72-condition panel, both crouches improved from 0 to 6; one right-side pickup fell from 6 to 0. On the same panel, simulated PICO-format SMPL-24 completed 51 of 72. Six longer SMPL recordings (15.78–18.28 s) completed 25 of 36 conditions. Device calibration and tracking noise remain unmeasured. [SDK rollouts and fitted weights](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-support-commands-20261203)
+
+For sequences of running commands, the calibrated planner changes cadence, limits the rate of turns and leans inward using commanded speed and yaw rate. Each forecast uses commands received up to that simulator frame. Position, velocity, action history and queued motor targets carry through deceleration, stance and restart. The tested speeds are 0, 1.4 and 2.2 m/s, with course and facing aligned within ±30°. The full strict tracking and command checks passed for 18/18 combinations across three sequences, with 34–40 s of simulation including the standing start. The internal 20 ms command buffer also applies at zero external delay.
+
+```bash
+python -m pm01.sim --work "$PM01_WORK" --policy "$PM01_WORK/controller/last.pt" --mode planner \
+  --run-reference "$PM01_WORK/references/run-2p2.npz" --course-calibration "$PM01_WORK/references/run-course.json" \
+  --repeat-stride --official-run-start --causal-commands --standing-perturbation-seed 745013 \
+  --command 5 2.2 0 0 --command 5 2.2 0.523598775598 0.523598775598 \
+  --command 5 1.4 0.523598775598 0.523598775598 --command 6 1.4 -0.349065850399 -0.349065850399 \
+  --command 5 0 -0.349065850399 -0.349065850399 --command 8 2.2 0 0 --output commands.json
+```
+
+For commands received during simulation, `python -m pm01.run_command_stream` accepts one JSON line per 50 Hz tick on stdin. Supply `--policy`, `--reference`, `--calibration`, `--seconds` and `--output`. Start with `{"frame":0,"speed_mps":2.2,"course_deg":0}`. Send `{"frame":1}` to keep the current command. Include both `speed_mps` and `course_deg` on a change. The stream waits for each packet and rebuilds the checked trajectory when a command changes. In the 34-second SDK trial, the initial reference took 3.00 s to prepare. Reusing the model reduced the five subsequent replans to 0.80–1.17 s each. A 50 Hz joystick requires a 20 ms update interval.
+
+`python -m pm01 --features all` now trains, scores and exports the five-tracker estimator alongside the three-point input. The smoke recipe ran from original sources with two updates per training stage. A newly trained running controller requires its own measured slowdown calibration. When the speed pipeline qualifies a running source and course, the recipe writes the slow calibration and sequence score under `command-audit-*/`. Pass that directory's `slowdown.json` as `--slowdown-calibration`. The distributed preset's fixed correction is tied to the hashes of its controller, running reference and calibration.
 
 ## Environment and data
 

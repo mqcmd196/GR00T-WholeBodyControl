@@ -27,7 +27,7 @@ def play(args, output, lines=None):
     robot = load_actor(args.policy)
     tracker_fit = None
     if getattr(args, "tracker_reference", None):
-        from pm01.headset_reference import buffered_packets as buffer_trackers, load
+        from pm01.headset_reference import OFFSETS, buffered_packets as buffer_trackers, load
 
         tracker_fit = load(args.tracker_reference)
     actor = None if tracker_fit is not None else ModeController(robot, args.mode).eval()
@@ -93,7 +93,11 @@ def play(args, output, lines=None):
 
             packets = buffered_packets(packets)
         if tracker_fit is not None:
-            packets = buffer_trackers(packets, args.tracker_scale)
+            packets = buffer_trackers(
+                packets, args.tracker_scale,
+                ankles=getattr(tracker_fit, "ankles", False),
+                offsets=getattr(tracker_fit, "offsets", OFFSETS),
+            )
         for packet in packets:
             if args.realtime:
                 if start_time is None:
@@ -250,7 +254,7 @@ def main():
     p.add_argument(
         "--tracker-reference",
         type=Path,
-        help="Infer robot references from three trackers with a 180 ms buffer",
+        help="Infer robot references from three or five trackers with a 180 ms buffer",
     )
     p.add_argument("--viewer", action="store_true", help="Show the live simulated PM01 in MuJoCo")
     p.add_argument(

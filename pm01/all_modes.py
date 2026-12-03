@@ -2,7 +2,8 @@
 
 import subprocess
 import sys
-from pm01.paths import DATA, WORK, read, write, digest
+
+from pm01.paths import DATA, WORK, digest, read, write
 
 
 def run(args):
@@ -14,9 +15,7 @@ def run(args):
     tracking = ["--project", args.project] + (["--no-wandb"] if args.no_wandb else [])
 
     def execute(module, opts):
-        subprocess.run(
-            [sys.executable, "-m", "pm01." + module, *shared, *map(str, opts)], check=True
-        )
+        subprocess.run([sys.executable, "-m", "pm01." + module, *shared, *map(str, opts)], check=True)
 
     for mode in ("smpl", "vr", "headset"):
         output = root / (mode + ".pt")
@@ -81,6 +80,75 @@ def run(args):
             ],
             check=True,
         )
+    # Version the paired-frame cache by input data and preprocessing code.
+    # A different source can be rebuilt without disturbing an existing model.
+    import hashlib
+
+    from pm01.paths import PACKAGE
+
+    bank_key = hashlib.sha256(
+        "".join(
+            [
+                source_sha,
+                digest(PACKAGE / "tracker_training_pairs.py"),
+                digest(PACKAGE / "config/motions.tsv"),
+                digest(PACKAGE / "headset_reference.py"),
+                str(clips),
+            ]
+        ).encode()
+    ).hexdigest()
+    pairs = root / ("tracker-pairs-" + bank_key[:16])
+    if not (pairs / "manifest.json").is_file():
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pm01.tracker_training_pairs",
+                "--library",
+                str(DATA / "train.pkl"),
+                "--bones",
+                str(args.bones),
+                "--output",
+                str(pairs),
+                "--clips",
+                str(clips),
+                "--workers",
+                str(args.workers),
+            ],
+            check=True,
+        )
+    ankles = root / "five-point-reference.pt"
+    ankle_info = ankles.with_suffix(".json")
+    saved = read(ankle_info) if ankle_info.is_file() else {}
+    steps = 2 if args.profile == "smoke" else 7000
+    if not (
+        ankles.is_file()
+        and saved.get("parent") == digest(reference)
+        and saved.get("steps") == steps
+        and saved.get("pairs_sha256") == digest(pairs / "manifest.json")
+        and saved.get("weights_sha256") == digest(ankles)
+    ):
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pm01.fit_ankle_trackers",
+                "--pairs",
+                str(pairs),
+                "--bones",
+                str(args.bones),
+                "--parent",
+                str(reference),
+                "--output",
+                str(ankles),
+                "--steps",
+                str(steps),
+                "--workers",
+                str(args.workers),
+                *tracking,
+            ],
+            check=True,
+        )
     execute(
         "mode_panel",
         [
@@ -95,6 +163,8 @@ def run(args):
             root / "headset.pt",
             "--tracker-reference",
             reference,
+            "--ankle-reference",
+            ankles,
             *(["--planner", args.planner] if args.planner else []),
             "--vr-adapter",
             root / "vr.pt",
@@ -144,6 +214,7 @@ def run(args):
         dict(
             controller=digest(policy),
             tracker_reference=digest(reference),
+            five_point_reference=digest(ankles),
             validation=digest(root / "validation.json"),
             planner_walk=digest(root / "walk.json"),
             planner_run=digest(root / "run.json"),

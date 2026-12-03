@@ -41,6 +41,7 @@ def package(work, output, parent_path, verified_policy=None):
     }
     extras = {
         "modes/headset-reference.pt": work / "modes/headset-reference.pt",
+        "modes/five-point-reference.pt": work / "modes/five-point-reference.pt",
         "references/run-2p2.npz": work / "speed_teacher/run-2p2.npz",
     }
     extras = {name: path for name, path in extras.items() if path.is_file()}
