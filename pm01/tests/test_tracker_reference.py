@@ -104,3 +104,46 @@ def test_invalid_ankle_packets_match_dropout_training_and_recover(preview):
     result = np.stack([row["tracker_features"] for row in emitted])
     np.testing.assert_allclose(result, features(xyz, quat, offsets, valid), atol=3e-5)
     np.testing.assert_allclose(result[-1], features(xyz, quat, offsets)[-1], atol=3e-5)
+
+
+def test_stationary_ankle_outage_expires_and_resets_without_lookahead():
+    from pm01.headset import HISTORY
+    from pm01.planted_tracker import PlantedAnkles
+
+    offsets = HISTORY + 3
+    n = 56
+    world = np.zeros((n, 5, 3))
+    world[:, 2, 0] = np.arange(n) * 0.007
+    world[:, 3] = [0.15, 0.09, 0.11]
+    world[:, 4, 0] = np.arange(n) * 0.014
+    quat = np.tile([0, 0, 0, 1.0], (n, 5, 1))
+    valid = np.ones((n, 2), dtype=bool)
+    valid[12:38] = False
+    raw = world.copy()
+    raw[12:38, 3:] = np.nan
+    hold = PlantedAnkles()
+    effective = []
+    poses = []
+    packets = []
+    for t in range(n):
+        p, _, availability = hold.update(raw[t], quat[t], valid[t])
+        poses.append(p)
+        effective.append(availability)
+        packets.append(
+            dict(
+                frame=t,
+                openxr_position=TO_ROBOT.inv().apply(raw[t]),
+                openxr_xyzw=quat[t],
+                ankle_valid=valid[t].tolist(),
+            )
+        )
+    assert hold.filled == [20, 0]
+    np.testing.assert_array_equal(np.array(effective)[12:32], np.tile([True, False], (20, 1)))
+    np.testing.assert_array_equal(np.array(effective)[32:38], np.zeros((6, 2), dtype=bool))
+    stream = list(buffered_packets(packets, ankles=True, offsets=offsets, hold_planted=True))
+    np.testing.assert_array_equal([p["latest_input_frame"] for p in stream], np.minimum(np.arange(n) + 3, n - 1))
+    np.testing.assert_allclose(
+        [p["tracker_features"] for p in stream],
+        features(np.array(poses), quat, offsets, np.array(effective)),
+        atol=2e-5,
+    )

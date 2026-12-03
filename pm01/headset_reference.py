@@ -89,8 +89,13 @@ def head_yaw(quat):
     return np.arctan2(direction[..., 1], direction[..., 0])
 
 
-def buffered_packets(packets, scale=1.0, *, ankles=False, offsets=OFFSETS):
+def buffered_packets(packets, scale=1.0, *, ankles=False, offsets=OFFSETS, hold_planted=False):
     """Yield frame t after at most nine subsequent packets; repeat the endpoint on EOF."""
+    if hold_planted and not ankles:
+        raise ValueError("A planted-ankle hold requires five trackers")
+    from pm01.planted_tracker import PlantedAnkles
+
+    hold = PlantedAnkles() if hold_planted else None
     preview = int(offsets[-1])
     if preview < 0 or offsets[0] > 0 or np.any(np.diff(offsets) <= 0):
         raise ValueError("Tracker offsets must span frame zero in ascending order")
@@ -115,6 +120,9 @@ def buffered_packets(packets, scale=1.0, *, ankles=False, offsets=OFFSETS):
             raise ValueError(
                 "Unexpected tracker count. Supply left hand, right hand, head, then both ankles if required."
             )
+        if hold is not None:
+            xyz, rot, effective = hold.update(xyz, rot, valid)
+            flags = effective[None]
         v, previous = tracker_measurements(xyz[None], rot[None], previous, flags)
         if not window:
             window.extend([v[0]] * (window.maxlen - 1))
@@ -162,7 +170,19 @@ class ReferenceFit(nn.Module):
 
 
 class ReferenceReplay:
-    def __init__(self, actor, model, xyz, rotations, ankle_valid=None):
+    def __init__(self, actor, model, xyz, rotations, ankle_valid=None, *, hold_planted=False):
+        self.filled_ankle_frames = [0, 0]
+        if hold_planted:
+            from pm01.planted_tracker import PlantedAnkles
+
+            if not model.ankles:
+                raise ValueError("A planted-ankle hold requires five trackers")
+            xyz, rotations = validated_poses(xyz, rotations, ankle_valid)
+            flags = np.ones((len(xyz), 2), dtype=bool) if ankle_valid is None else ankle_valid
+            hold = PlantedAnkles()
+            processed = [hold.update(p, q, v) for p, q, v in zip(xyz, rotations, flags, strict=True)]
+            xyz, rotations, ankle_valid = map(np.stack, zip(*processed, strict=True))
+            self.filled_ankle_frames = hold.filled.copy()
         self.actor = actor
         self.model = model
         with torch.inference_mode():

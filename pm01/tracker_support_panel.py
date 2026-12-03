@@ -56,7 +56,14 @@ def evaluate(row):
             valid = np.ones((len(xyz), 2), dtype=bool)
             for side, start in enumerate((len(xyz) // 4, len(xyz) // 2)):
                 valid[start : start + 20, side] = False
-        replay = ReferenceReplay(actor, tracker, xyz, rotations, ankle_valid=valid)
+        replay = ReferenceReplay(
+            actor,
+            tracker,
+            xyz,
+            rotations,
+            ankle_valid=valid,
+            hold_planted=getattr(args, "hold_planted_ankle", False),
+        )
     else:
         replay = full_body_agent(row, n)
     nominal = sdk.kd.copy()
@@ -64,7 +71,15 @@ def evaluate(row):
     for damping, gain in (("nominal", nominal), ("sdk", nominal.clip(*clamp))):
         sdk.kd = gain
         for delay in (0, 20, 40):
-            result = simulate(sdk, cfg, replay, ref, delay // 20, record_arms=True)
+            result = simulate(
+                sdk,
+                cfg,
+                replay,
+                ref,
+                delay // 20,
+                record_arms=True,
+                record_ankles=getattr(args, "measure_ankles", False),
+            )
             result.pop("velocity_xy_m_s")
             cases.append(
                 dict(
@@ -73,6 +88,11 @@ def evaluate(row):
                     damping=damping,
                     delay_ms=delay,
                     duration_s=n / 50,
+                    **(
+                        {"filled_ankle_frames": replay.filled_ankle_frames}
+                        if getattr(args, "hold_planted_ankle", False)
+                        else {}
+                    ),
                     **result,
                 )
             )
@@ -128,7 +148,7 @@ def run(a):
     metadata = dict(
         split=a.split,
         ankle_dropout=getattr(a, "ankle_dropout", False),
-        smpl_forecast=getattr(a,"smpl_forecast", False),
+        smpl_forecast=getattr(a, "smpl_forecast", False),
         buffer_ms=int(tracker.offsets[-1]) * 20 if a.tracker else 20 * getattr(a, "smpl_lookahead", 9),
         policy_sha256=digest(a.policy),
         input_weights_sha256=digest(a.tracker or a.smpl),
@@ -139,6 +159,10 @@ def run(a):
         missing_recordings=missing,
         independent_test_used=False,
     )
+    if getattr(a, "measure_ankles", False):
+        metadata["measure_ankles"] = True
+    if getattr(a, "hold_planted_ankle", False):
+        metadata["hold_planted_ankle"] = True
     partial = a.output.with_suffix(".partial.json")
     cases = []
     if partial.exists():
@@ -179,13 +203,27 @@ if __name__ == "__main__":
     mode.add_argument("--smpl", type=Path)
     mode.add_argument("--tracker", type=Path)
     p.add_argument("--split", choices=("development", "confirmation", "recordings"), required=True)
-    p.add_argument("--smpl-forecast", action="store_true", help="Extrapolate unobserved SMPL frames from measured motion")
+    p.add_argument(
+        "--measure-ankles",
+        action="store_true",
+        help="Record per-foot tracking and world height error for matched-frame comparisons",
+    )
+    p.add_argument(
+        "--smpl-forecast", action="store_true", help="Extrapolate unobserved SMPL frames from measured motion"
+    )
     p.add_argument("--smpl-lookahead", type=int, choices=range(10), default=9)
     p.add_argument(
         "--ankle-dropout", action="store_true", help="Drop the left ankle at 25% and right at 50% for 0.4 s each"
     )
     p.add_argument("--workers", type=int, default=2)
+    p.add_argument(
+        "--hold-planted-ankle",
+        action="store_true",
+        help="Hold only recently stationary ankles in world space during brief outages",
+    )
     a = p.parse_args()
+    if a.hold_planted_ankle and not a.tracker:
+        p.error("Stationary ankle holding requires a tracker adapter")
     if (
         (a.split == "development" and not a.library)
         or (a.split == "confirmation" and not a.refs)

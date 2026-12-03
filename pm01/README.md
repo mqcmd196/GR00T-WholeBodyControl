@@ -647,3 +647,22 @@ Pass its `selection.json` as `--balance` to `pm01.hop_command replay`. On two se
 perturbed starts the fixed command completed 9 and 9. Adding feedback completed 13 and 9.
 At 40 ms it still missed every landing in the second set. These results concern the discrete
 jump command in the SDK.
+
+For ankle-inclusive SIM replay, add `--measure-ankles` to `pm01.tracker_support_panel`.
+The panel records each ankle relative to the pelvis and its height in world coordinates on
+every surviving frame. Run `pm01.ankle_tracking_report --long "$PARENT_JSON" --short "$SHORT_JSON" --output "$METRICS"`
+on two panels with identical recording IDs, damping, delay and outage timing.
+During 0.4-second outages, the 180 ms and 60 ms adapters had ankle position RMSE of
+9.36 and 7.92 cm on the first held-person group, and 8.93 and 5.39 cm on the second.
+With no outage the second group's completions fell from 36/54 to 32/54 with the shorter buffer.
+[Ankle tracking and reacquisition](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-ankle-response-20261203)
+
+An experimental `--hold-planted-ankle` option in both the tracker panel and `pm01.live`
+keeps a stationary ankle at its last measured world pose for up to 0.4 seconds during an outage.
+It requires four consecutive tracked positions with inter-frame speed at most 0.12 m/s. Normal tracking
+resumes on the first valid sensor sample. The five-point SIM packet uses left hand, right hand,
+head, left ankle and right ankle in that order and two boolean `ankle_valid` flags.
+On the development panel with brief outages, 76/96 conditions completed with either setting.
+Affected-ankle position RMSE was 6.62 cm with the standard missing-sensor input and 6.63 cm
+with the stationary hold, so the standard input remains the default.
+[Stationary ankle hold comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-planted-ankle-20261203)

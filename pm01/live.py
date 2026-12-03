@@ -96,7 +96,9 @@ def play(args, output, lines=None):
             )
         if tracker_fit is not None:
             packets = buffer_trackers(
-                packets, args.tracker_scale,
+                packets,
+                args.tracker_scale,
+                hold_planted=getattr(args, "hold_planted_ankle", False),
                 ankles=getattr(tracker_fit, "ankles", False),
                 offsets=getattr(tracker_fit, "offsets", OFFSETS),
             )
@@ -270,7 +272,14 @@ def main():
     p.add_argument("--legs", choices=("neutral", "planner"), default="neutral")
     p.add_argument("--planner", type=Path, help="Optional local pinned planner ONNX")
     p.add_argument("--delay-ms", type=int, choices=[0, 20, 40], default=0)
+    p.add_argument(
+        "--hold-planted-ankle",
+        action="store_true",
+        help="Use the last measured world pose during a short stationary-ankle outage",
+    )
     a = p.parse_args()
+    if a.hold_planted_ankle and not a.tracker_reference:
+        p.error("--hold-planted-ankle requires a five-point tracker adapter")
     if a.tracker_reference and (
         a.mode != "headset" or a.legs != "neutral" or a.adapter or a.hands != "learned"
     ):

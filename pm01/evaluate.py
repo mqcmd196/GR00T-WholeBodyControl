@@ -376,6 +376,7 @@ def simulate(
     record_flight=False,
     flight_start=150,
     record_arms=False,
+    record_ankles=False,
     reference_for_tick=None,
     measure_tick=False,
     record_posture=False,
@@ -394,6 +395,8 @@ def simulate(
     failure = None
     flight = []
     arm_errors = []
+    ankle_errors = []
+    ankle_z_errors = []
     posture = deque(maxlen=100)
     floor = sdk.m.geom("floor").id
     tick_times = []
@@ -423,17 +426,20 @@ def simulate(
             flight.append(
                 not any(c.dist <= 0 and floor in (c.geom1, c.geom2) for c in data.contact)
             )
-        if record_arms:
-            # Compare the two distal arm origins in their respective pelvis heading frames.
+        if record_arms or record_ankles:
+            # Compare link origins in the two pelvis heading frames, keeping vertical in world coordinates.
             base_rot = rot(data.xquat[sdk.base]).as_matrix()
             ref_rot = rot(ref["root_quat_w"][t]).as_matrix()
-            target = ref["body_pos_w"][t, sdk.ee_ref[2:]] - ref["root_pos_w"][t]
-            actual = data.xpos[sdk.ee[2:]] - data.xpos[sdk.base]
-            delta = np.arctan2(base_rot[1, 0], base_rot[0, 0]) - np.arctan2(
-                ref_rot[1, 0], ref_rot[0, 0]
-            )
-            errors = Rotation.from_euler("z", delta).apply(target) - actual
-            arm_errors.append(float(np.mean(np.sum(errors**2, axis=-1))))
+            delta = np.arctan2(base_rot[1, 0], base_rot[0, 0]) - np.arctan2(ref_rot[1, 0], ref_rot[0, 0])
+            align = Rotation.from_euler("z", delta)
+            target = ref["body_pos_w"][t, sdk.ee_ref] - ref["root_pos_w"][t]
+            actual = data.xpos[sdk.ee] - data.xpos[sdk.base]
+            diff = actual - align.apply(target)
+            if record_arms:
+                arm_errors.append(float(np.mean(np.sum(diff[2:] ** 2, axis=-1))))
+            if record_ankles:
+                ankle_errors.append(np.sum(diff[:2] ** 2, axis=-1).tolist())
+                ankle_z_errors.append((data.xpos[sdk.ee[:2], 2] - ref["body_pos_w"][t, sdk.ee_ref[:2], 2]).tolist())
         measured = sdk.errors(data, ref, t)
         reasons = []
         for name, error in measured.items():
@@ -471,6 +477,9 @@ def simulate(
         result["posture_window_s"] = len(posture) / 50
     if measure_tick:
         result["control_wall_s"] = tick_times
+    if record_ankles:
+        result["ankle_squared_error_m2"] = ankle_errors
+        result["ankle_world_height_error_m"] = ankle_z_errors
     if record_arms:
         result["distal_arm_squared_error_m2"] = arm_errors
     if record_flight:
