@@ -1,0 +1,80 @@
+[
+  {
+    "name": "diagonal-launch-and-brake",
+    "seeds": [
+      471907,
+      508017
+    ],
+    "segments": [
+      [
+        100,
+        "stand",
+        0
+      ],
+      [
+        280,
+        "left",
+        0
+      ],
+      [
+        415,
+        "run",
+        12
+      ],
+      [
+        215,
+        "stand",
+        12
+      ],
+      [
+        250,
+        "backward",
+        12
+      ],
+      [
+        150,
+        "stand",
+        12
+      ]
+    ]
+  },
+  {
+    "name": "sidestep-heading-reversal",
+    "seeds": [
+      471907,
+      508017
+    ],
+    "segments": [
+      [
+        95,
+        "stand",
+        0
+      ],
+      [
+        280,
+        "right",
+        0
+      ],
+      [
+        440,
+        "run",
+        10
+      ],
+      [
+        255,
+        "left",
+        10
+      ],
+      [
+        380,
+        "run",
+        -9
+      ],
+      [
+        215,
+        "stand",
+        -9
+      ]
+    ]
+  }
+]

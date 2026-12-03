@@ -58,17 +58,20 @@ class Episode:
     def obs(self):
         return self.sdk.observations(self.data, self.ref, self.t, self.prev, self.hist)
 
-    def step(self, action):
-        self.prev = np.clip(action, -20, 20)
-        advance(self.sdk, self.data, self.prev, self.fifo)
-        errors = self.sdk.errors(self.data, self.ref, self.t)
+    def tracking_reward(self, errors):
         target = self.ref["dof_pos"][self.t]
         joint_mse = np.mean((self.data.qpos[self.sdk.q] - target) ** 2)
-        reward = float(
+        return float(
             np.exp(-joint_mse / 0.1)
             + np.exp(-(errors["foot_pos_xyz"] ** 2) / 0.01)
             + np.exp(-errors["anchor_ori_full"] / 0.4)
         )
+
+    def step(self, action):
+        self.prev = np.clip(action, -20, 20)
+        advance(self.sdk, self.data, self.prev, self.fifo)
+        errors = self.sdk.errors(self.data, self.ref, self.t)
+        reward = self.tracking_reward(errors)
         if self.speed_command and self.key in self.speed_command:
             speed, heading = self.speed_command[self.key]
             forward = self.data.qvel[:2] @ np.array([np.cos(heading), np.sin(heading)])
@@ -113,10 +116,15 @@ def train(
     warmstart=None,
     speed_command=None,
     retain=False,
+    tracker_predictions=None,
+    keep_steps=(),
+    reference_action_teacher=False,
 ):
     import wandb
     from pm01.paths import read
 
+    if reference_action_teacher and (tracker_predictions is None or not retain or not warmstart):
+        raise ValueError("Paired action supervision needs tracker inputs and a frozen parent")
     torch.set_num_threads(2)
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
@@ -128,9 +136,18 @@ def train(
     }
     with tempfile.TemporaryDirectory() as tmp:
         refs = build_references(settings(), Path(tmp), data)
-    plants = [Episode(refs, weights, rng, speed_command, retain) for _ in range(envs)]
+    episode_type = Episode
+    if tracker_predictions is not None:
+        from pm01.tracker_physical_training import TrackerEpisode, attach_predictions
+
+        episode_type = TrackerEpisode
+
+        attach_predictions(refs, tracker_predictions)
+    plants = [episode_type(refs, weights, rng, speed_command, retain) for _ in range(envs)]
     obs = batch([plant.reset() for plant in plants])
     actor = build(stage != "teacher")
+    policy_module = actor
+    arm_tracking = {}
     actor.std.requires_grad_(False)
     if stage == "distill":
         teacher = build(False)
@@ -140,10 +157,15 @@ def train(
         teacher.requires_grad_(False).eval()
         project(actor, settings().algo.config.actor.backbone)
     elif warmstart:
-        from pm01.modalities import load_actor
-
-        actor.load_state_dict(load_actor(warmstart).state_dict())
+        state = torch.load(warmstart, map_location="cpu", weights_only=True, mmap=True)
+        actor.load_state_dict(state["policy"] if "policy" in state else state["policy_state_dict"])
         actor.actor_module.encoders.requires_grad_(False)
+        if "arm_tracking" in state:
+            from pm01.arm_tracking import ArmHeight, ArmPolicy
+
+            parameters = state["arm_tracking"]
+            actor = ArmPolicy(actor, ArmHeight(parameters["geometry"], parameters["gain"]))
+            arm_tracking["arm_tracking"] = parameters
     elif stage == "finetune":
         actor.load_state_dict(
             torch.load(WORK / "distill/last.pt", map_location="cpu", weights_only=True)["policy"]
@@ -160,7 +182,7 @@ def train(
         actor.actor_module.decoders["g1_dyn"].module[-1].requires_grad_(True)
     critic = nn.Sequential(nn.Linear(1410, 128), nn.Tanh(), nn.Linear(128, 1))
     params = [p for p in actor.parameters() if p.requires_grad] + list(critic.parameters())
-    opt = torch.optim.Adam(params, lr=1e-5 if stage in ("finetune", "running") else 1e-4)
+    opt = torch.optim.Adam(params, lr=1e-5 if stage in ("finetune", "running", "tracker") else 1e-4)
 
     def values(o):
         return critic(torch.cat([o["actor_obs"], o["tokenizer"][..., 1:]], dim=-1)).reshape(-1)
@@ -169,17 +191,22 @@ def train(
         save(
             out / name,
             dict(
-                policy=actor.state_dict(),
+                policy=policy_module.state_dict(),
                 critic=critic.state_dict(),
                 optimizer=opt.state_dict(),
                 updates=step,
+                **arm_tracking,
             ),
         )
 
     offset = 0
     if (out / "last.pt").exists():
         prior = torch.load(out / "last.pt", map_location="cpu", weights_only=True)
-        actor.load_state_dict(prior["policy"])
+        torch.testing.assert_close(
+            prior.get("arm_tracking"), arm_tracking.get("arm_tracking"), atol=0.0, rtol=0.0,
+            msg="SDK resume checkpoint and training parent have different arm calibration",
+        )
+        policy_module.load_state_dict(prior["policy"])
         critic.load_state_dict(prior["critic"])
         opt.load_state_dict(prior["optimizer"])
         offset = prior["updates"]
@@ -200,6 +227,7 @@ def train(
             rewards = []
             masks = []
             labels = []
+            reference_tokens = []
             for _ in range(24):
                 with torch.no_grad():
                     mean = actor(obs).reshape(envs, 24)
@@ -212,6 +240,8 @@ def train(
                             torch.rand(envs, 1) < max(0.05, 1 - (i - 1) / total), label, mean
                         )
                     observations.append(obs)
+                    if reference_action_teacher:
+                        reference_tokens.append(torch.cat([plant.paired_reference_token for plant in plants]))
                     actions.append(act)
                     logp.append(dist.log_prob(act).sum(-1))
                     old_values.append(values(obs))
@@ -242,6 +272,13 @@ def train(
                     adv = (adv - adv.mean()) / (adv.std() + 1e-6)
                 a = torch.cat(actions)
                 lp = torch.cat(logp)
+                parent_action = None
+                if anchor is not None:
+                    teacher_states = states
+                    if reference_action_teacher:
+                        teacher_states = {**states, "tokenizer": torch.cat(reference_tokens)}
+                    with torch.no_grad():
+                        parent_action = anchor(teacher_states).reshape(-1, 24)
                 for _ in range(3):
                     prediction = actor(states).reshape(-1, 24)
                     ratio = (Normal(prediction, 0.2).log_prob(a).sum(-1) - lp).exp()
@@ -249,10 +286,9 @@ def train(
                         -torch.minimum(ratio * adv, ratio.clamp(0.8, 1.2) * adv).mean()
                         + 0.25 * (values(states) - ret).square().mean()
                     )
-                    if anchor is not None:
-                        with torch.no_grad():
-                            parent_action = anchor(states).reshape(-1, 24)
-                        loss = loss + 2 * ((prediction - parent_action) / 0.2).square().mean()
+                    if parent_action is not None:
+                        difference = prediction - parent_action
+                        loss = loss + 2 * (difference / 0.2).square().mean()
                     opt.zero_grad()
                     loss.backward()
                     nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
@@ -262,11 +298,15 @@ def train(
                     update=i,
                     mean_reward=float(torch.stack(rewards).mean()),
                     loss=float(loss.detach()),
+                    **(dict(paired_action_mse=float(difference.detach().square().mean()),
+                            paired_teacher_frames=i * envs * 24) if reference_action_teacher else {}),
                 )
             )
             if i % save_every == 0 or i == total:
                 checkpoint(i, "last.pt")
                 write(out / "progress.json", dict(updates=i, rollout_frames=i * envs * 24))
+            if i in keep_steps:
+                checkpoint(i, f"step-{i}.pt")
         write(
             out / "complete.json", dict(updates=total, wandb_url=run.url, backend="sdk", rollout=24)
         )

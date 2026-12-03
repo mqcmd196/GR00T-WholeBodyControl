@@ -204,6 +204,19 @@ def replay(a):
                 raise ValueError(f"Multiple jump action policies for {band}")
             jump_weights[band] = weights
             jump_hashes[f"{band[0]}-{band[1]}"] = digest(path)
+    preview = getattr(a, "preview_40_sdk_alternative", None)
+    if preview:
+        from pm01.hop_preview import MeasuredJumpStart, PreviewJump
+
+        if (40, "sdk") not in jump_weights:
+            raise ValueError("The jump preview requires a primary 40 ms SDK action policy")
+        band, alternative = ActionCorrection.read(
+            preview, study["standing_controller"], study["sources"], study["command"]
+        )
+        if band != (40, "sdk") or digest(preview) == jump_hashes["40-sdk"]:
+            raise ValueError("Expected a distinct 40 ms SDK alternative for the jump preview")
+        preview_model = MeasuredJumpStart(cfg, stand_pose(sdk.names))
+        preview_model.kd = nominal.clip(*drv.damping_clamp)
     joints = pitch_roll_joints(sdk)
     rows = []
     with np.load(a.model / "command.npz", allow_pickle=False) as bank:
@@ -222,8 +235,12 @@ def replay(a):
                         controller = LandingCommand(controller, landing, sdk, resume_tracking=resume_tracking)
                     if (ms, gain) in jump_weights:
                         controller = ActionCorrection(jump_weights[ms, gain], actor)
+                    if preview and (ms, gain) == (40, "sdk"):
+                        controller = PreviewJump(preview_model, cfg, actor, jump_weights[ms, gain], alternative)
                     r = simulate(sdk, cfg, controller, ref, ms // 20)
                     r.pop("velocity_xy_m_s")
+                    if preview and (ms, gain) == (40, "sdk"):
+                        r["preview"] = controller.report
                     physical = evaluate_jump(
                         sdk.heights, sdk.contacts, sdk.posture, sdk.feet, expected_frames=len(ref["future"])
                     )
@@ -237,6 +254,7 @@ def replay(a):
             **({"landing_sha256": digest(landing_path)} if landing_path else {}),
             **({"resume_tracking_tick": 80} if resume_tracking else {}),
             **({"action_policy_sha256_by_band": jump_hashes} if jump_hashes else {}),
+            **({"preview_alternative_sha256": digest(preview)} if preview else {}),
             cases=rows,
             passed=sum(r["success"] and r["completed"] for r in rows),
             conditions=len(rows),
@@ -272,6 +290,10 @@ if __name__ == "__main__":
                 help="Return control to the SONIC reference policy after 1.6 s of the corrected 40 ms SDK jump",
             )
             cmd.add_argument("--seeds", type=int, nargs="+", required=True)
+            cmd.add_argument(
+                "--preview-40-sdk-alternative", type=Path,
+                help="Preview two jump policies from measured standing pose before a 40 ms SDK jump",
+            )
     a = p.parse_args()
     if a.method == "fit":
         if a.starts < 2:

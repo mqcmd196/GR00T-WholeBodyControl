@@ -20,14 +20,17 @@ def standing_reference(sdk):
     )
 
 
-def advance(sdk, data, action, fifo):
+def advance(sdk, data, action, fifo, *, interpolate_from=None):
     if action.shape != (24,) or not np.isfinite(action).all():
         raise ValueError("Invalid PM01 action")
     fifo.append(sdk.offset + sdk.scale * action)
     target = fifo.popleft()
     lo, hi = sdk.m.actuator_ctrlrange[sdk.act].T
-    for _ in range(10):
-        torque = sdk.kp * (target - data.qpos[sdk.q]) - sdk.kd * data.qvel[sdk.dq]
+    for substep in range(1, 11):
+        requested = target
+        if interpolate_from is not None:
+            requested = interpolate_from + (substep / 10) * (target - interpolate_from)
+        torque = sdk.kp * (requested - data.qpos[sdk.q]) - sdk.kd * data.qvel[sdk.dq]
         data.ctrl[sdk.act] = torque.clip(lo, hi)
         mujoco.mj_step(sdk.m, data)
     mujoco.mj_forward(sdk.m, data)
@@ -38,6 +41,7 @@ def advance(sdk, data, action, fifo):
 def control_reference(motion, joint_indices):
     """Build just the control inputs of a 50 Hz retargeted plan, in Isaac action order."""
     import torch
+
     from pm01.direct_teacher_observations import root_trajectory_features
 
     if motion["fps"] != 50:

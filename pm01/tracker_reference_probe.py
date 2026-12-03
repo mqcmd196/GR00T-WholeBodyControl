@@ -21,10 +21,29 @@ from pm01.modalities import load_actor
 from pm01.paths import CONFIG, SDK, digest, write
 
 
+def token_columns(names, group):
+    """Locations in the SONIC robot reference token, ordered like SDKWalk.observations."""
+    legs = [i for i, name in enumerate(names) if name.split("_", 1)[1].startswith(("HIP_", "KNEE_", "ANKLE_"))]
+    if len(names) != 24 or len(legs) != 12:
+        raise ValueError("Expected the named PM01 EDU joints")
+    leg_columns = [offset + 24 * t + i for offset in (1, 241) for t in range(10) for i in legs]
+    groups = {
+        "legs": leg_columns,
+        "upper": sorted(set(range(1, 481)) - set(leg_columns)),
+        "orientation": list(range(481, 541)),
+        "trajectory": list(range(541, 631)),
+        "root": list(range(481, 631)),
+        "legs_and_root": leg_columns + list(range(481, 631)),
+        "full": list(range(1, 631)),
+    }
+    return groups[group]
+
+
 class RecordedChannels:
-    def __init__(self, actor, tracker, xyz, rotations, columns):
+    def __init__(self, actor, tracker, xyz, rotations, columns, **replay_options):
         self.actor = actor
-        self.replay = ReferenceReplay(self.replace, tracker, xyz, rotations)
+        self.replay = ReferenceReplay(self.replace, tracker, xyz, rotations, **replay_options)
+        self.filled_ankle_frames = self.replay.filled_ankle_frames
         self.columns = columns
 
     def replace(self, predicted):
@@ -49,17 +68,9 @@ def run(args):
     tracker = load(args.tracker)
     source = mujoco.MjModel.from_xml_path(str(G1_XML))
     names = [source.joint(i).name for i in range(1, source.njnt)]
-    legs = [i for i, name in enumerate(sdk.names) if name.split("_", 1)[1].startswith(("HIP_", "KNEE_", "ANKLE_"))]
-    if len(legs) != 12:
-        raise ValueError("Expected twelve tracked leg joints")
-    # SDKWalk.observations packs the ten 24-joint position and velocity horizons first.
-    leg_columns = [offset + 24 * t + i for offset in (1, 241) for t in range(10) for i in legs]
-    root_columns = list(range(481, 631))
     modes = {
         "three_points": [],
-        "recorded_legs": leg_columns,
-        "recorded_root": root_columns,
-        "recorded_legs_and_root": leg_columns + root_columns,
+        **{f"recorded_{key}": token_columns(sdk.names, key) for key in ("legs", "root", "legs_and_root")},
     }
     with (CONFIG / "motions.tsv").open() as f:
         sources = {

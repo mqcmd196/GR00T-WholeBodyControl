@@ -13,15 +13,16 @@ from pm01.paths import digest, write
 
 
 class Demonstration:
-    def __init__(self, delay):
-        self.command = simulation.command(delay)
+    def __init__(self, command, actor):
+        self.command = command
+        self.actor = actor
         self.inputs = []
         self.targets = []
 
     def at(self, obs, ref, t, data, sdk):
         action = self.command.at(obs, ref, t, data, sdk)
         if t < PREFIX:
-            base = simulation.actor(obs).reshape(-1).numpy()
+            base = self.actor(obs).reshape(-1).numpy()
             self.inputs.append(measured_state(obs["actor_obs"].numpy().ravel(), base))
             self.targets.append(action.numpy() - base)
         return action
@@ -29,7 +30,7 @@ class Demonstration:
 
 def collect(args):
     delay, damping, seed = args
-    teacher = Demonstration(delay)
+    teacher = Demonstration(simulation.command(delay), simulation.actor)
     result = simulation.run(delay, damping, seed, teacher)
     if result["success"] and result["completed"]:
         return result, (np.arange(PREFIX), np.stack(teacher.inputs), np.stack(teacher.targets))

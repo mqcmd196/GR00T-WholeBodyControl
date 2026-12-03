@@ -17,6 +17,7 @@ from pm01.direct_teacher_observations import root_trajectory_features
 from pm01.evaluate import OfficialStand, SDKWalk, settings, simulate, stand_pose
 from pm01.modalities import load_actor
 from pm01.paths import SDK, digest, read, write
+from pm01.plant import advance
 from pm01.run_course import rotate_trajectory
 
 GAITS = ("forward", "backward", "left", "right")
@@ -297,6 +298,33 @@ class WalkingReference:
         return ref
 
 
+class RunTargetRamp:
+    """Apply a causal target ramp at zero command delay during the SDK running gait."""
+
+    def __init__(self, actor, planner, nominal_kd):
+        self.actor = actor
+        self.planner = planner
+        self.nominal_kd = nominal_kd
+        self.previous_target = None
+        self.ramped_ticks = 0
+
+    def at(self, obs, ref, t, data, sdk):
+        action = self.actor(obs)
+        if self.planner.name == "run":
+            compensation = (sdk.kd - self.nominal_kd) * data.qvel[sdk.dq] / sdk.kp
+            action = action.clone()
+            action.reshape(-1).add_(torch.from_numpy(compensation.clip(-0.14, 0.14) / sdk.scale))
+        return action
+
+    def step(self, sdk, data, action, fifo):
+        if len(fifo):
+            raise ValueError("The running target ramp requires zero external command delay")
+        start = self.previous_target if self.planner.name == "run" else None
+        advance(sdk, data, action, fifo, interpolate_from=start)
+        self.previous_target = sdk.offset + sdk.scale * action
+        self.ramped_ticks += int(start is not None)
+
+
 @torch.inference_mode()
 def drive(a, lines):
     if a.frames < 1:
@@ -309,6 +337,7 @@ def drive(a, lines):
 
         sdk = VariedStandingStart(cfg, stand_pose(sdk.names))
         sdk.seed = a.seed
+    nominal_kd = sdk.kd.copy()
     if a.damping == "sdk":
         clamp = OmegaConf.load(
             SDK / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml"
@@ -316,14 +345,23 @@ def drive(a, lines):
         sdk.kd = sdk.kd.clip(*clamp)
     running = getattr(a, "run_reference", None)
     calibration = getattr(a, "run_calibration", None)
+    single_support = getattr(a, "single_support_run", False)
+    steer = getattr(a, "steer_while_running", False)
+    use_ramp = getattr(a, "run_target_ramp", False) or single_support
+    sdk_zero = a.damping == "sdk" and a.delay_ms == 0
     if (running is None) != (calibration is None):
         raise ValueError("Supply both the running reference and its course calibration")
+    if (use_ramp or steer) and running is None:
+        raise ValueError("Running options require a running reference")
     if running is None:
         planner = WalkingReference(sdk, cfg, a.bank, a.frames)
     else:
         from pm01.walk_run_reference import WalkRunReference
 
-        planner = WalkRunReference(sdk, cfg, a.bank, a.frames, a.policy, running, calibration)
+        planner = WalkRunReference(
+            sdk, cfg, a.bank, a.frames, a.policy, running, calibration,
+            single_support=single_support and sdk_zero, steer_while_running=steer,
+        )
     changes = []
     heights = []
     yaws = []
@@ -355,16 +393,22 @@ def drive(a, lines):
         timings.append(time.perf_counter() - started)
         return result
 
+    actor = load_actor(a.policy)
+    ramp = None
+    if use_ramp and sdk_zero:
+        ramp = RunTargetRamp(actor, planner, nominal_kd)
+        actor = ramp
     r = simulate(
         sdk,
         cfg,
-        load_actor(a.policy),
+        actor,
         planner.ref,
         a.delay_ms // 20,
         steps=a.frames,
         record_root=True,
         measure_tick=True,
         reference_for_tick=next_tick,
+        advance_step=ramp.step if ramp else None,
     )
     xy = np.asarray(r.pop("root_xy_m"))
     r.pop("velocity_xy_m_s")
@@ -408,6 +452,9 @@ def drive(a, lines):
             delay_ms=a.delay_ms,
             damping=a.damping,
             physical_seed=getattr(a, "seed", None),
+            **({"ramped_ticks": ramp.ramped_ticks if ramp else 0} if use_ramp else {}),
+            **({"single_support_entry": sdk_zero} if single_support else {}),
+            **({"running_turns": planner.running_turns} if steer else {}),
         ),
     )
 
@@ -425,6 +472,17 @@ if __name__ == "__main__":
         live.add_argument("--" + key, type=Path, required=True)
     live.add_argument("--run-reference", type=Path, help="Enable the run gait with this packed 2.2 m/s reference")
     live.add_argument("--run-calibration", type=Path, help="Course calibration for the policy and run reference")
+    live.add_argument(
+        "--run-target-ramp", action="store_true", help="Ramp running targets over 20 ms at zero SDK delay"
+    )
+    live.add_argument(
+        "--single-support-run", action="store_true",
+        help="Use one standing transfer into a run and ramp the target at zero SDK delay",
+    )
+    live.add_argument(
+        "--steer-while-running", action="store_true",
+        help="Keep the running stride through heading updates on the directional command stream",
+    )
     live.add_argument("--frames", type=int, required=True)
     live.add_argument("--input", type=argparse.FileType("r"), default=sys.stdin)
     live.add_argument("--delay-ms", type=int, choices=(0, 20, 40), default=20)

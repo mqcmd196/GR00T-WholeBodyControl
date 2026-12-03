@@ -63,13 +63,21 @@ def evaluate(row):
             valid = np.ones((len(xyz), 2), dtype=bool)
             for side, start in enumerate((len(xyz) // 4, len(xyz) // 2)):
                 valid[start : start + 20, side] = False
-        replay = ReferenceReplay(
+        replay_cls = ReferenceReplay
+        options = {}
+        if getattr(args, "recorded_channels", None):
+            from pm01.tracker_reference_probe import RecordedChannels, token_columns
+
+            replay_cls = RecordedChannels
+            options["columns"] = token_columns(sdk.names, args.recorded_channels)
+        replay = replay_cls(
             actor,
             tracker,
             xyz,
             rotations,
             ankle_valid=valid,
             hold_planted=getattr(args, "hold_planted_ankle", False),
+            **options,
         )
     else:
         replay = full_body_agent(row, n)
@@ -175,6 +183,8 @@ def run(a):
     if pico_model is not None:
         metadata["pico_forecast_sha256"] = digest(a.pico_forecast)
         metadata["pico_adaptive"] = getattr(a, "pico_adaptive", False)
+    if getattr(a, "recorded_channels", None):
+        metadata["diagnostic_recorded_channels"] = a.recorded_channels
     if getattr(a, "measure_ankles", False):
         metadata["measure_ankles"] = True
     if getattr(a, "hold_planted_ankle", False):
@@ -183,7 +193,9 @@ def run(a):
     cases = []
     if partial.exists():
         previous = read(partial)
-        if any(previous.get(k) != v for k, v in metadata.items()):
+        if previous.get("diagnostic_recorded_channels") != metadata.get("diagnostic_recorded_channels") or any(
+            previous.get(k) != v for k, v in metadata.items()
+        ):
             raise ValueError("Partial results do not match the current experiment")
         cases = previous["cases"]
         completed = {r["clip"] for r in cases}
@@ -227,7 +239,9 @@ if __name__ == "__main__":
     p.add_argument(
         "--smpl-forecast", action="store_true", help="Extrapolate unobserved SMPL frames from measured motion"
     )
-    p.add_argument("--pico-adaptive", action="store_true", help="Weight short PICO forecasts using observed errors")
+    p.add_argument(
+        "--pico-adaptive", action="store_true", help="Weight short PICO forecasts using observed errors"
+    )
     p.add_argument("--pico-forecast", type=Path, help="Learned 60 ms local-joint PICO prediction")
     p.add_argument("--smpl-lookahead", type=int, choices=range(10), default=9)
     p.add_argument(
@@ -235,11 +249,18 @@ if __name__ == "__main__":
     )
     p.add_argument("--workers", type=int, default=2)
     p.add_argument(
+        "--recorded-channels",
+        choices=("legs", "upper", "orientation", "trajectory", "root", "legs_and_root", "full"),
+        help="SDK diagnostic using the exact retargeted recording for these reference channels",
+    )
+    p.add_argument(
         "--hold-planted-ankle",
         action="store_true",
         help="Hold only recently stationary ankles in world space during brief outages",
     )
     a = p.parse_args()
+    if a.recorded_channels and not a.tracker:
+        p.error("Recorded reference channel comparisons require tracker input")
     if a.pico_adaptive and not a.pico_forecast:
         p.error("--pico-adaptive requires --pico-forecast")
     if a.pico_forecast and (not a.smpl or a.smpl_lookahead != 3):

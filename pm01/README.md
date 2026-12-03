@@ -737,6 +737,34 @@ development routes the same setting completed at 1.91 and 1.82 m/s. All reported
 the delays actually applied to the simulation.
 [Mixed walking and running in the official EDU simulator](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-mixed-walk-run-20261203)
 
+For zero external command delay with SDK damping, add `--run-target-ramp` to
+`drive`. During a run the controller compensates the measured change in joint
+damping, limited to 0.14 rad, and moves from the previous target to the new
+target in ten 2 ms physics steps. The first step responds to the new command.
+The controller continues to use the previous walking and braking behavior.
+
+With this option, both perturbed starts on a forward–run–stop–sidestep course
+completed every command, including 2.14–2.16 m/s running. Both standard runs
+ended during the running segment. On a second course, both ramped runs stopped and
+changed direction but reached only 1.84 m/s in the first 7.8-second run.
+One paired course reproduced the same segment velocities and termination state
+with the option on and off at the five other delay/damping combinations.
+Replay both courses with the command bundle as `PM01_WORK` and a new output directory.
+[Paired physical results and per-segment velocities](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-sdk-ramp-mixed-routes-20261203)
+
+```bash
+python -m pm01.check_directional_course --workers 2 --output "$OUT/mixed-routes"
+```
+
+For faster changes from a sidestep into running, `--single-support-run` combines
+the target ramp with a single transfer to standing at the requested heading.
+On two further routes at two new starting poses, this raised the number of
+fully qualifying runs from 0/4 with the ramp alone to 2/4. After a left
+sidestep the robot reached 2.03 m/s and stopped on both starts. During the
+short second run after a heading reversal it reached 1.94 m/s. Replay the
+comparison with `--profiles ramp single-support --course pm01/config/turning_run_validation.json`.
+[Matched turns, speeds and braking results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-single-support-run-20261203)
+
 ### Discrete jumps with 40 ms command delay
 
 Fit the landing correction on perturbed training starts in the official simulator. Replay a
@@ -843,3 +871,102 @@ python -m pm01.hop_action_bands --policy "$POLICY" --model "$COMMAND_DIR" \
 
 The first fit records the chosen stage in `selection.json`. The second writes
 per-setting weights and the list that passed both validation groups in `audit.json`.
+
+### Diagnose short-preview tracking in simulation
+
+On paired validation recordings, `pm01.tracker_support_panel --recorded-channels legs`
+replaces only the inferred leg positions and velocities with the synchronized recording.
+Keep this diagnostic in a separate output directory. On the two unseen-person panels,
+three measured trackers completed 24/72 and 21/54 trials. Supplying exact leg targets
+increased those counts to 45/72 and 29/54. Supplying all target channels gave 58/72 and
+36/54. Live inference uses only the incoming tracker packets and robot state.
+[Three- and five-tracker channel comparisons](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-tracker-channel-physics-20261203)
+
+`pm01.tracker_leg_history` fits leg targets using 1.64 seconds of measured history and
+60 ms of preview. It completed 42/96 development trials, compared with 48/96 for its
+parent, and 24/72 and 24/54 on the two other groups. The short-preview defaults are
+retained. The checkpoint can be replayed through the usual `pm01.live --mode headset
+--tracker-reference` interface. `pm01.tracker_symmetry` tests paired left/right
+predictions using the joint axes of the EDU model.
+[Physical tracker results and held-person comparisons](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-buffered-legs-20261203)
+
+To train a mode-specific SONIC decoder directly on physical rollouts, pass the
+matching short-preview three- or five-tracker model. Training uses the paired
+motion to score hands, feet, body orientation and joints. The actor receives the
+inferred reference and measured proprioception. The final decoder layer and critic
+are updated. The frozen tracker, encoder and packaged arm calibration are preserved.
+
+```bash
+python -m pm01.tracker_physical_training --tracker "$SHORT_TRACKER" --policy "$POLICY" \
+  --pairs-manifest "$PAIRS/manifest.json" --library "$FULL/data/train.pkl" \
+  --bones "$BONES" --steps 256 --envs 8 --clips 128 --output "$OUT/tracker-ppo"
+```
+
+At 64, 128 and 256 updates, evaluate each saved checkpoint with
+`pm01.tracker_support_panel --policy "$CHECKPOINT" --tracker "$SHORT_TRACKER"`.
+Use the development split to select the checkpoint. Report completion and hand
+error on separate people and ankle-dropout conditions before installing a candidate.
+
+In the 128-recording trial, the 256-update three-point decoder completed 49/96
+development cases, then 20/72 and 22/54 on the two other person groups. The
+parent completed 48/96, 24/72 and 21/54 respectively. The five-point candidate
+tied its parent at 77/96 development completions and had lower mean survival.
+The deployed decoder is retained for both modes.
+[Training curves and matched hand errors](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-tracker-physical-decoder-20261203)
+
+`pm01.prepare_tracker_activities` prepares additional training examples of picking
+up and putting down objects. Pass the BONES train/validation/test inventory,
+the pairs manifest, the raw BONES folder, and the person panels with repeated
+`--reserve` arguments. Feed its `accepted.json` to the physical trainer with
+`--activities`. The model uses the same tracker window and reset conditions.
+
+Of 64 additional recordings, 63 passed the geometry checks, contributing 18,233
+frames from 44 people. With these recordings included, the selected three-point
+decoder completed 48/96 development cases, 22/72 and 23/54 on the other person
+groups. The previous decoder using the smaller training set scored 49/96, 20/72
+and 22/54. The deployed parent still has the higher first-group count of 24/72.
+[Matched updates and person-group results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-tracker-physical-object-data-20261203)
+
+Add `--reference-action-teacher` to supervise the decoder with actions from the
+frozen parent given the recorded movement and the student's actual body state.
+Only the training loss uses those teacher actions. W&B records the number of
+such frames and the action error. Replay the resulting checkpoint with the
+same short-preview tracker.
+
+For the standing jump, `pm01.hop_action_coverage` compares nested sets of 64,
+256 and 640 perturbed training starts at 20 and 40 ms SDK delay. At 20 ms the
+selected 256-start fit added four, lost two, added two and added four strict
+jumps across four validation cohorts of sixteen. At 40 ms the respective changes
+were zero, plus five, minus one and plus two. The command bundle retains the previous
+weights for both settings.
+[Jump demonstration counts and individual physical outcomes](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-jump-demonstration-coverage-20261203)
+
+To reproduce the second 40 ms candidate from the original command bundle, run
+the following SDK simulation. The preview option accepts the resulting
+`$OUT/coverage/40ms-64.npz` directly.
+
+```bash
+python -m pm01.hop_action_coverage --policy "$POLICY" --model "$COMMAND_DIR" \
+  --sources "$COMMAND_DIR/sources.json" --landing "$COMMAND_DIR/landing-40ms.json" \
+  --parent-40 "$COMMAND_DIR/action-40-sdk.npz" --output "$OUT/coverage"
+```
+
+For a prepared standing jump at 40 ms and SDK damping, append
+`--preview-40-sdk-alternative "$COMMAND_DIR/preview-40-sdk-alternative.npz"`
+to the replay command with the original 40 ms action policy. Before releasing
+the jump, the simulator previews both candidates from encoder angles and IMU tilt
+rounded to 0.002 rad on a flat floor. Across six groups of sixteen starts the
+original command passed 27/96 and the preview passed 39/96. On a further sixteen
+starts both passed 5/16, with one success gained and one lost. Median CPU
+preparation time on that last group was 0.94 s. This is a one-off preparation
+cost in addition to the jump. The standalone controller has its own scores.
+[Per-start execution outcomes and preview time](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-jump-two-model-previews-20261203)
+
+For a floor start with zero initial body velocity, `pm01.floor_start_timing
+--plan "$FLOOR_MOTIONS" --output "$OUT/floor-clock"` prepares a one-second
+acceleration of the reference clock and checks the interpolated poses against
+the training geometry. Run `pm01.floor_start_probe` on the admitted original
+and retimed recordings using the same teacher and seeds. Of 324 paired training
+starts with low pelvis and non-foot contact, 78 recovered with the original
+timing and 45 with the retimed motion. The original timing remains in use.
+[Perturbed stationary starts and final foot support](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-floor-stationary-command-clock-20261203)

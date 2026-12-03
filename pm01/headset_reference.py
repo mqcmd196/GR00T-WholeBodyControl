@@ -318,12 +318,18 @@ def fit(a):
 
 
 def load(path):
+    return load_state(torch.load(path, map_location="cpu", weights_only=True))
+
+
+def load_state(state):
     from omegaconf import OmegaConf
 
     from pm01.paths import CONFIG
 
-    state = torch.load(path, map_location="cpu", weights_only=True)
     if state["format"] not in (
+        "pm01-tracker-leg-history-v1",
+        "pm01-tracker-leg-feedback-v1",
+        "pm01-tracker-symmetry-v1",
         "pm01-three-point-reference-v1",
         "pm01-tracker-retrieval-v1",
         "pm01-five-point-reference-v1",
@@ -336,6 +342,18 @@ def load(path):
     cfg = OmegaConf.load(CONFIG / "training.yaml")
     if list(cfg.algo.config.actor.backbone.joint_names) != state["order"]:
         raise ValueError("Tracker target joint order does not match the configured SONIC actor")
+    if state["format"] == "pm01-tracker-leg-history-v1":
+        from pm01.tracker_leg_history import LegHistory
+
+        return LegHistory(load_state(state["parent"]), state).eval()
+    if state["format"] == "pm01-tracker-leg-feedback-v1":
+        from pm01.tracker_leg_feedback import LegFeedback
+
+        return LegFeedback(load_state(state["parent"]), state).eval()
+    if state["format"] == "pm01-tracker-symmetry-v1":
+        from pm01.tracker_symmetry import SymmetricReference
+
+        return SymmetricReference(load_state(state["parent"]), state).eval()
     if state["format"] == "pm01-tracker-forecast-v1":
         from pm01.forecast_trackers import SensorForecast, ForecastReference
         parent = ReferenceFit(490 if state["ankles"] else 310)

@@ -147,3 +147,61 @@ def test_stationary_ankle_outage_expires_and_resets_without_lookahead():
         features(np.array(poses), quat, offsets, np.array(effective)),
         atol=2e-5,
     )
+
+
+@pytest.mark.parametrize("ankles", [False, True])
+def test_reflected_features_match_a_reflected_rigid_body_recording(ankles):
+    import torch
+
+    from pm01.headset import HISTORY
+    from pm01.tracker_leg_history import PAST
+    from pm01.tracker_symmetry import mirror_sensors
+
+    n, sensors = 93, (5 if ankles else 3)
+    rng = np.random.default_rng(9791)
+    xyz = rng.normal(size=(n, sensors, 3))
+    rot = Rotation.random(n * sensors, random_state=rng).as_matrix().reshape(n, sensors, 3, 3)
+    m = np.diag([1.0, -1.0, 1.0])
+    order = [1, 0, 2] + ([4, 3] if ankles else [])
+    def quat(mat):
+        return Rotation.from_matrix(mat.reshape(-1, 3, 3)).as_quat().reshape(n, sensors, 4)
+    offsets = HISTORY + 3 if ankles else np.r_[PAST, HISTORY + 3]
+    current = features(xyz, quat(rot), offsets)
+    mirror = features(xyz[:, order] @ m, quat(m @ rot[:, order] @ m), offsets)
+    observed = mirror_sensors(torch.from_numpy(current), ankles)
+    np.testing.assert_allclose(observed, mirror, atol=1.e-5)
+    np.testing.assert_array_equal(mirror_sensors(observed, ankles), current)
+    packets = [dict(frame=i, openxr_position=TO_ROBOT.inv().apply(xyz[i]),
+                    openxr_xyzw=(TO_ROBOT.inv() * Rotation.from_matrix(rot[i]) * TO_ROBOT).as_quat())
+               for i in range(n)]
+    live = list(buffered_packets(packets, ankles=ankles, offsets=offsets))
+    np.testing.assert_allclose([r["tracker_features"] for r in live], current, atol=2.e-5)
+    assert [r["latest_input_frame"] for r in live] == list(np.minimum(np.arange(n) + 3, n - 1))
+
+
+def test_physical_tracker_policy_gets_only_inferred_target_and_measured_state(monkeypatch, tmp_path):
+    import os
+    from types import SimpleNamespace
+
+    import torch
+
+    monkeypatch.setenv("PM01_WORK", os.environ.get("PM01_WORK", str(tmp_path)))
+    from pm01.sdk_training import Episode
+    from pm01.tracker_physical_training import TrackerEpisode, attach_predictions
+
+    obj = object.__new__(TrackerEpisode)
+    obj.sdk = SimpleNamespace(base=0)
+    obj.data = SimpleNamespace(xquat=np.array([[1, 0, 0, 0]]))
+    obj.t = 3
+    obj.ref = {"dof_pos": np.zeros((5, 24))}
+    pose = np.zeros((4, 630), "f")
+    pose.reshape(4, 10, 63)[..., 48:54] = [1, 0, 0, 1, 0, 0]
+    pose[:, 0] = np.arange(4)
+    attach_predictions({"clip": obj.ref}, {"clip": (pose, np.zeros(4))})
+    prop = torch.zeros(1, 1, 780)
+    monkeypatch.setattr(Episode, "obs", lambda _: {"actor_obs": prop, "tokenizer": torch.full((1, 1, 631), float("nan"))})
+    actual = obj.obs()
+    assert actual["actor_obs"] is prop and torch.isfinite(actual["tokenizer"]).all()
+    assert actual["tokenizer"][0, 0, 1] == 3
+    obj.t = 4
+    assert torch.equal(actual["tokenizer"], obj.obs()["tokenizer"])

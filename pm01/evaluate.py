@@ -380,7 +380,9 @@ def simulate(
     reference_for_tick=None,
     measure_tick=False,
     record_posture=False,
+    advance_step=None,
 ):
+    advance_step = advance if advance_step is None else advance_step
     terms = cfg.manager_env.terminations
     assert (
         terms.anchor_pos.params.threshold_adaptive and terms.ee_body_pos.params.threshold_adaptive
@@ -415,7 +417,7 @@ def simulate(
             .clip(-20, 20)
         )
         assert np.isfinite(previous).all()
-        advance(sdk, data, previous, fifo)
+        advance_step(sdk, data, previous, fifo)
         if record_posture:
             axes = data.xmat[sdk.base]
             posture.append((float(data.xpos[sdk.base, 2]), float(np.arctan2(axes[3], axes[0]))))
