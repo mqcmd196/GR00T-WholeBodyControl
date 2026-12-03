@@ -29,16 +29,23 @@ def run(args):
     steps = None
     entry_frames = 0
     stride = None
+    turn = None
     if native:
         from pm01.native_run_command import generate as native_run
 
         commands = args.command or [(10.0, 2.2, 0.0, 0.0)]
-        if len(commands) != 1 or tuple(commands[0][1:]) != (2.2, 0.0, 0.0):
-            raise ValueError("The native running source accepts one forward 2.2 m/s command")
+        if len(commands) > 1 and packed_run and args.repeat_stride and args.course_calibration:
+            from pm01.run_steering import parse_turn, turn_angles
+
+            turn = parse_turn(commands)
+        elif len(commands) != 1 or tuple(commands[0][1:]) != (2.2, 0.0, 0.0):
+            raise ValueError(
+                "Use a calibrated packed stride for a native turn, or a single forward 2.2 m/s command"
+            )
         if packed_run:
             from pm01.native_run_command import load_reference
 
-            duration = commands[0][0]
+            duration = sum(c[0] for c in commands)
             if getattr(args, "repeat_stride", False):
                 from pm01.run_stride import extend
 
@@ -52,6 +59,14 @@ def run(args):
 
                 item = calibrated(item, args.course_calibration, args.policy, packed_run)
             quality = meta["geometry"]
+            if turn is not None:
+                from pm01.multimotion_audit import MotionAudit
+                from pm01.run_course import rotate_trajectory
+
+                item = rotate_trajectory(item, turn_angles(len(item["dof"]), *turn))
+                quality = MotionAudit().check(item)
+                if not quality["accepted"]:
+                    raise ValueError(f"Turn reference failed geometry checks: {quality}")
         else:
             item, quality, steps = native_run(
                 SDK, args.native_gait, args.native_prior, args.seed, commands[0][0]
@@ -146,14 +161,24 @@ def run(args):
                 run_xy = xy[min(entry_frames, len(xy) - 1) :]
                 result.update(
                     command_displacement_xy_m=(run_xy[-1] - run_xy[0]).tolist(),
-                    max_lateral_deviation_m=float(np.max(np.abs(run_xy[:, 1] - run_xy[0, 1]))),
                 )
+                if turn is None:
+                    result["max_lateral_deviation_m"] = float(np.max(np.abs(run_xy[:, 1] - run_xy[0, 1])))
                 result.update(added_buffer_ms=added, effective_delay_ms=delay + added)
             v = np.asarray(result.pop("velocity_xy_m_s"))
             result.update(mean_velocity_xy_m_s=v.mean(axis=0).tolist())
             if args.mode == "planner":
                 run = np.array([np.cos(commands[-1][2]), np.sin(commands[-1][2])])
-                window = v[entry_frames + 150 : entry_frames + 450] @ run
+                measured = v[entry_frames:]
+                if turn is None:
+                    forward = measured @ run
+                else:
+                    angles = turn_angles(len(measured), *turn)
+                    forward = np.sum(measured * np.column_stack((np.cos(angles), np.sin(angles))), axis=1)
+                    if result["completed"]:
+                        vx, vy = measured[-100:].mean(axis=0)
+                        result["final_two_seconds_heading_deg"] = float(np.degrees(np.arctan2(vy, vx)))
+                window = forward[150:450]
                 sustained = len(window) == 300
                 result.update(
                     forward_median_3_9s=float(np.median(window)) if sustained else None,
@@ -166,11 +191,11 @@ def run(args):
                     ),
                 )
             if native and result["completed"]:
-                steady = v[entry_frames + 150 :, 0]
+                steady = forward[150:]
                 result.update(
                     post_acceleration_median_mps=float(np.median(steady)),
                     post_acceleration_p10_mps=float(np.quantile(steady, 0.1)),
-                    final_two_seconds_mean_mps=float(v[-100:, 0].mean()),
+                    final_two_seconds_mean_mps=float(forward[-100:].mean()),
                 )
             cases.append(dict(delay_ms=delay, damping=damping, **result))
     report = dict(

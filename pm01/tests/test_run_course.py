@@ -73,3 +73,21 @@ def test_course_recipe_publishes_only_after_all_four_physical_starts(tmp_path, m
     assert len(calls) == 5 and read(output)["controller"] == digest(policy)
     prepare_course(tmp_path, policy, packed, output)
     assert len(calls) == 5
+
+
+def test_segmented_turn_respects_command_time_and_matches_facing():
+    import pytest
+    from pm01.run_steering import parse_turn, turn_angles
+
+    for sign in (-1, 1):
+        angle = sign * np.pi / 6
+        command = [[5, 2.2, 0, 0], [7, 2.2, angle, angle]]
+        start, target = parse_turn(command)
+        yaw = turn_angles(600, start, target)
+        np.testing.assert_array_equal(yaw[:251], 0.0)
+        np.testing.assert_allclose(yaw[325], angle / 2)
+        np.testing.assert_allclose(yaw[400:], angle)
+        with pytest.raises(ValueError):
+            parse_turn([command[0], [7, 2.2, angle, 0]])
+        with pytest.raises(ValueError):
+            parse_turn([command[0], [2, 2.2, angle, angle]])

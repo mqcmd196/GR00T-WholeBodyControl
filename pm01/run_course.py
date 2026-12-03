@@ -59,6 +59,11 @@ def orient_course(item, correction):
         raise ValueError("Invalid course calibration")
     t = np.minimum(np.arange(len(item["dof"])) / 100.0, 1.0)
     angles = correction * t**2 * (3 - 2 * t)
+    return rotate_trajectory(item, angles)
+
+
+def rotate_trajectory(item, angles):
+    """Apply world yaw to each pose and rotate each displacement about its local path."""
     rotation = Rotation.from_euler("z", angles)
     pos = item["root_trans_offset"].copy()
     delta = np.diff(pos, axis=0)

@@ -446,3 +446,50 @@ the same zero wrist-angle features as its training set. Overlapping samples are
 checked and consumed once. Use separate directories for sessions that restart
 the publisher frame index. A physical tracker recording is needed to measure
 headset-to-motion latency and tracking accuracy.
+
+### Diagnosing running turns and three-tracker tracking errors
+
+Use the daily controller with its matching run reference, course calibration and buffered tracker. The turn probe compares straight running with a smooth change to +30° or −30° from seconds 5 to 8 of the run. Each command uses the same perturbed standing pose, both drive settings and all three external delays. It scores the **measured ground velocity** before and after the turn. The tracker probe runs each specified validation clip at SDK damping and 20 ms delay. It selectively substitutes recorded leg angles and velocities, recorded root orientation and trajectory, or both into the estimator output. The recorded channels are available only in offline diagnosis.
+
+```bash
+python -m pm01.run_turn_probe --policy "$WORK/controller/last.pt" \
+  --reference "$WORK/references/run-2p2.npz" --calibration "$WORK/references/run-course.json" \
+  --seed 811001 --output "$OUT/running.json"
+python -m pm01.tracker_reference_probe --policy "$WORK/controller/last.pt" \
+  --tracker "$WORK/modes/headset-reference.pt" --library "$FULL/data/validation.pkl" \
+  --bones "$BONES" --clips reaching_down_R_001__A407 injured_torso_stoop_down_R_004__A217 \
+  crawl_ff_stop_270_R_003__A217 walk_180_R_001__A335 --output "$OUT/tracker.json"
+```
+
+Set `PM01_WORK` to the same directory as `WORK`, `FULL` to the prepared full-corpus run, `BONES` to the original motion data root containing `g1/csv`, and `OUT` to a separate results directory.
+
+For a planned running turn in the regular SDK simulator, use two consecutive commands.
+The fourth value is the body facing in radians. Keep it aligned with the commanded course.
+This example goes straight for five seconds, turns left by 30° over three seconds, then holds
+that heading for four seconds. Both segments use the packed 2.2 m/s gait.
+
+```bash
+python -m pm01.sim --work "$WORK" --mode planner --policy "$WORK/controller/last.pt" \
+  --run-reference "$WORK/references/run-2p2.npz" --repeat-stride --official-run-start \
+  --course-calibration "$WORK/references/run-course.json" \
+  --command 5 2.2 0 0 --command 7 2.2 0.5235987756 0.5235987756 --output "$OUT/turn-left.json"
+```
+
+To measure the experimental change from 2.2 to 1.4 m/s with the same gait, run the
+diagnostic `pm01.run_turn_probe` with `--slowdown` and a separate output file.
+
+In the SDK, two perturbed standing starts × two drive settings × three external delays
+gave 12/12 passing runs for each of straight, +30° and −30°. At steady speed after the
+turn the measured directions were +26.1° to +27.8° and −32.2° to −28.9°.
+At an external delay of zero the packed run uses its established 20 ms internal buffer.
+In the separate slowdown test, fitting a single direction correction on the first start
+and applying it on two new starts gave 12/12 trials within the speed and direction bounds,
+compared with 2/12 without correction. To reproduce this diagnostic, supply the first
+uncorrected slowdown JSON to `--slowdown-calibration` with `--slowdown` and a different seed.
+
+On the matched 16-clip reference-start panel, the exact robot reference completed 91/96
+and the three-point estimate completed 42/96. In a diagnostic on four clips with SDK damping
+and 20 ms delay, supplying just recorded leg angles and velocities raised reaching down
+and stooping from 1.84 and 2.04 seconds to 10 seconds each. Crawling went from 1.12 to
+3.16 seconds with recorded legs and reached 10 seconds with recorded legs and root.
+The 180° walking control completed in all variants. [Rollouts and per-clip results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-tracking-turns-20261203)
