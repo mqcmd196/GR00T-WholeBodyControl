@@ -666,3 +666,24 @@ On the development panel with brief outages, 76/96 conditions completed with eit
 Affected-ankle position RMSE was 6.62 cm with the standard missing-sensor input and 6.63 cm
 with the stationary hold, so the standard input remains the default.
 [Stationary ankle hold comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-planted-ankle-20261203)
+
+To train the short-buffer estimators on action errors observed in simulation, run the
+following commands after preparing the paired training library, both 60 ms endpoint
+adapters and the short sensor cache. Use a fresh directory for each output.
+
+```bash
+python -m pm01.tracker_control_pairs --policy "$POLICY" --library "$TRAIN_LIBRARY" \
+  --pairs "$PAIRS" --bones "$BONES_G1" --three "$THREE_SHORT" --five "$FIVE_SHORT" \
+  --clips 128 --workers 2 --output "$OUT/physical_states"
+
+python -m pm01.fit_short_tracker_actions --states "$OUT/physical_states" \
+  --policy "$POLICY" --adapter "$FIVE_SHORT" --cache "$SHORT_CACHE" \
+  --device cuda --steps 2000 --out "$OUT/five_action_fit"
+```
+
+For three trackers, use `$THREE_SHORT` and a separate output directory in the second command.
+The simulator runs the short-buffer policy and records its body state and command history.
+The exact training reference provides the target action on that same state. Only the
+tracker-to-robot pose estimator is updated. The resulting checkpoint takes the usual tracker
+stream at inference. Compare it with its parent on `pm01.tracker_support_panel`, including
+new people, both damping settings, simulated command delays and five-point ankle outages.
