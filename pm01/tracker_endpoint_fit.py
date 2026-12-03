@@ -71,6 +71,27 @@ class TrackerKinematics(nn.Module):
         return points.squeeze(-1)
 
 
+def tracking_token(poses, rotation):
+    """Pack a batch exactly as the SDK packs a PM01 reference for the SONIC encoder."""
+    p = poses.reshape(-1, 10, 63)
+    axes = rotation[:, None] @ p[:, :, 48:54].reshape(-1, 10, 3, 2)
+    return torch.cat(
+        [
+            p.new_ones(len(p), 1),
+            p[:, :, :24].flatten(1),
+            p[:, :, 24:48].flatten(1),
+            axes.flatten(1),
+            p[:, :, 54:].flatten(1),
+        ],
+        dim=-1,
+    )
+
+
+def tracking_codes(backbone, poses, rotation):
+    obs = backbone.parse_tokenizer_obs({"tokenizer": tracking_token(poses, rotation).unsqueeze(1)})
+    return backbone.encode("g1", obs)
+
+
 def fit(args):
     import wandb
 
@@ -95,6 +116,11 @@ def fit(args):
     fk = TrackerKinematics(mujoco.MjModel.from_xml_path(str(ASSETS / "pm01_edu.xml")), order).to(dev)
     model = load(args.parent).to(dev).train()
     model.forecast.requires_grad_(False)
+    backbone = None
+    if args.sonic:
+        from pm01.modalities import load_actor
+
+        backbone = load_actor(args.sonic).actor_module.to(dev).eval().requires_grad_(False)
     teacher_scale = model.parent.y_scale
     optimizer = torch.optim.AdamW(model.parent.parameters(), lr=5e-5)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.steps, eta_min=8e-6)
@@ -107,7 +133,9 @@ def fit(args):
         group="pm01-command-recovery",
         dir=str(args.output),
         name=f"Physical endpoint fit, {5 if model.ankles else 3} trackers",
-        config=dict(source=source, steps=args.steps, inputs=meta),
+        config=dict(
+            source=source, steps=args.steps, inputs=meta, sonic_sha256=digest(args.sonic) if args.sonic else None
+        ),
     ) as wb:
         for step in range(1, args.steps + 1):
             ids = torch.randint(len(x), (256,), device=dev)
@@ -127,13 +155,34 @@ def fit(args):
             expected = fk(truth.view(-1, 10, 63)[:, horizon, :24])
             endpoint_loss = F.smooth_l1_loss((actual - expected) / 0.035, torch.zeros_like(actual))
             loss = encoder_loss + endpoint_loss
+            code_metrics = {}
+            if backbone is not None:
+                # Convert head-relative reference axes to the current robot frame. Both predictions
+                # use the identical training pose so the encoder error comes only from the trackers.
+                axes = truth.view(-1, 10, 63)[:, 0, 48:54].reshape(-1, 3, 2)
+                orient = torch.cat([axes, torch.linalg.cross(axes[:, :, 0], axes[:, :, 1]).unsqueeze(-1)], dim=-1)
+                rotation = orient.transpose(1, 2)
+                with torch.no_grad():
+                    labels, latent = tracking_codes(backbone, truth, rotation)
+                predicted_codes, predicted_latent = tracking_codes(backbone, pred, rotation)
+                scale = latent.detach().square().mean().sqrt().clamp_min(0.1)
+                codes = F.smooth_l1_loss(predicted_codes, labels) + F.smooth_l1_loss(
+                    predicted_latent / scale, latent / scale
+                )
+                loss = loss + codes
+                code_metrics = {
+                    "latent_loss": codes.item(),
+                    "code_agreement": (predicted_codes == labels).float().mean().item(),
+                }
             optimizer.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(model.parent.parameters(), 1.0, error_if_nonfinite=True)
             optimizer.step()
             scheduler.step()
             if step % 100 == 0:
-                wb.log(dict(update=step, encoder=encoder_loss.item(), endpoint=endpoint_loss.item()))
+                wb.log(
+                    dict(update=step, encoder=encoder_loss.item(), endpoint=endpoint_loss.item(), **code_metrics)
+                )
             if step in (args.steps // 2, args.steps):
                 dest = args.output / f"step-{step}.pt"
                 temp = dest.with_suffix(".tmp")
@@ -155,6 +204,7 @@ def fit(args):
                 wandb=wb.url,
                 source=source,
                 steps=args.steps,
+                sonic_sha256=digest(args.sonic) if args.sonic else None,
                 files={f.name: digest(f) for f in args.output.glob("*.pt")},
             ),
         )
@@ -166,4 +216,5 @@ if __name__ == "__main__":
         p.add_argument("--" + key, type=Path, required=True)
     p.add_argument("--device", choices=("cpu", "cuda"), required=True)
     p.add_argument("--steps", type=int, default=4000)
+    p.add_argument("--sonic", type=Path, help="Also match the frozen SONIC codes for the true robot reference")
     fit(p.parse_args())

@@ -596,3 +596,54 @@ completed 24/72 and 21/54 held-person conditions. The 180 ms parent completed 24
 The five-point adapter completed 42/72 and 32/54 against 42/72 and 36/54 with the longer buffer.
 Each training run includes the selected `step-4000.pt` in its files.
 [Three-point adapter](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/61slyzvs) · [Five-point adapter](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/wlev1rth)
+
+### Jump commands and standing up from the floor in simulation
+
+The jump benchmark starts the simulated EDU from standing and perturbs its initial pose. It
+requires three consecutive airborne 50 Hz ticks, at least 3.5 cm of clearance for both soles
+at the apex, a feet-only landing, and
+upright standing over the final second. Reference tracking must also reach the end of the clip.
+Three command delays (0, 20 and 40 ms) and both damping settings use the same criteria.
+
+The commands below use a prepared PM01 work directory, a SONIC checkpoint, and the training
+library with its adjacent split manifest. Each output directory must be new.
+
+```bash
+python -m pm01.hop_teacher --policy "$POLICY" --out "$OUT/direct"
+python -m pm01.hop_teacher --policy "$POLICY" --prior "$OUT/direct/selection.json" --out "$OUT/touchdown"
+python -m pm01.hop_sources --policy "$POLICY" --direct "$OUT/direct/selection.json" \
+  --touchdown "$OUT/touchdown/selection.json" --out "$OUT/sources"
+python -m pm01.fit_hop_command --policy "$POLICY" --sources "$OUT/sources/sources.json" \
+  --library "$TRAIN_LIBRARY" --fixed-source-delay 20 --expert-only --starts 24 --seed 640021 --output "$OUT/legs"
+python -m pm01.hop_replay --policy "$OUT/legs/stage-1.pt" --sources "$OUT/legs/sources.json" \
+  --out "$OUT/legs/sdk.json" --seeds 719352 419859 917032 5341
+```
+
+The fitted leg outputs reached a clean landing and final stand on 4/24 validation starts.
+All four were at 20 ms. On the 612 earlier SDK conditions the same fit reduced completions from
+439 to 256. The general controller stays at its previous checkpoint. A separate discrete jump
+command keeps the standing SONIC actor and applies leg targets learned from successful
+demonstrations. It reached the same physical and tracking criteria on 6/24 starts. To reproduce
+it, use `pm01.hop_command fit` with the source registry and parent policy, followed by
+`pm01.hop_command replay` with that command directory and the validation seeds.
+[Physical jumps and floor poses](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-physical-contact-20261203) · [General motion retention](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/3kz6g7sp)
+
+For the floor recovery teacher, `pm01.prepare_floor_teacher` takes a direct teacher checkpoint
+and its training config, a prepared contact run, and the floor demonstration manifest. It keeps
+sequences containing a low pose and a complete transition to standing. The training library
+includes 19 recorded rises, three simulated successful rises from one training clip and 48
+retention motions. Evaluate with `pm01.contact_skills --direct-teacher` on the original
+validation references at each saved checkpoint. The SDK evaluation records the first physical
+tracking failure and checks whether the robot actually stood up.
+
+The optional `--sonic "$POLICY"` argument to `pm01.tracker_endpoint_fit` adds supervision from
+the frozen SONIC robot-reference encoder. It compares continuous and quantized codes for the
+true training pose and the short-buffer sensor prediction in the same robot frame. The saved
+adapter loads through the existing tracker interface.
+
+To fit feedback on body pitch, roll and their angular velocities during that discrete jump,
+run `pm01.fit_hop_balance` with the same policy and sources and the fitted command directory.
+Pass its `selection.json` as `--balance` to `pm01.hop_command replay`. On two sets of 24
+perturbed starts the fixed command completed 9 and 9. Adding feedback completed 13 and 9.
+At 40 ms it still missed every landing in the second set. These results concern the discrete
+jump command in the SDK.

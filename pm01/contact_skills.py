@@ -7,8 +7,8 @@ import tempfile
 import joblib
 import mujoco
 import numpy as np
-import torch
 from omegaconf import OmegaConf
+import torch
 
 from pm01.evaluate import SDKWalk, build_references, settings, simulate
 from pm01.modalities import load_actor
@@ -62,7 +62,7 @@ def events(observed):
 def run(a):
     torch.set_num_threads(1)
     cfg = settings()
-    actor = load_actor(a.policy)
+    actor = load_actor(a.policy, student=not a.direct_teacher)
     sdk = ContactSDK(cfg)
     nominal = sdk.kd.copy()
     clamp = OmegaConf.load(
@@ -109,7 +109,9 @@ def run(a):
                 )
         print(key, rows[-1]["survival_s"], rows[-1]["landed_hop"], rows[-1]["stood_after_low"], flush=True)
         write(a.output.with_suffix(".partial.json"), rows)
-    write(a.output, dict(policy=digest(a.policy), plan=digest(a.plan), cases=rows))
+    write(
+        a.output, dict(policy=digest(a.policy), direct_teacher=a.direct_teacher, plan=digest(a.plan), cases=rows)
+    )
 
 
 if __name__ == "__main__":
@@ -118,4 +120,7 @@ if __name__ == "__main__":
         p.add_argument("--" + k, type=Path, required=True)
     p.add_argument("--delay-ms", type=int, nargs="+", choices=[0, 20, 40], default=[0, 20, 40])
     p.add_argument("--damping", nargs="+", choices=["sdk", "nominal"], default=["sdk", "nominal"])
+    p.add_argument(
+        "--direct-teacher", action="store_true", help="Evaluate a PM01 direct-reference teacher checkpoint"
+    )
     run(p.parse_args())
