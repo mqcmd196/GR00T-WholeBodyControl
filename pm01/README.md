@@ -687,3 +687,32 @@ The exact training reference provides the target action on that same state. Only
 tracker-to-robot pose estimator is updated. The resulting checkpoint takes the usual tracker
 stream at inference. Compare it with its parent on `pm01.tracker_support_panel`, including
 new people, both damping settings, simulated command delays and five-point ankle outages.
+
+### Switching between directional walking and fast running
+
+The directional command stream accepts `"gait": "run"` when given the packaged running
+reference and its matching calibration. Standing, forward and backward walking, sidesteps,
+running, and stopping use one simulated body, one controller and continuous action history.
+A running command first transfers support and plays the measured acceleration from rest.
+The steady running stride repeats until a new packet arrives.
+
+```bash
+python -m pm01.directional_commands drive --policy "$PM01_WORK/controller/last.pt" \
+  --bank "$PM01_WORK/references/walking.npz" \
+  --run-reference "$PM01_WORK/references/run-2p2.npz" \
+  --run-calibration "$PM01_WORK/references/run-course.json" \
+  --input "$COMMANDS" --frames "$FRAMES" --damping sdk --delay-ms 20 --out "$RESULT"
+```
+
+Supply one JSON object per 50 Hz frame. For example, send
+`{"frame": 100, "gait": "run", "facing_deg": 0}` after standing, then send
+`{"frame": 101}` to retain that command. A later `"gait": "left"` requests a
+body-relative sidestep. Set `FRAMES` to the number of packets in the file.
+
+Across two development routes, all six runs completed and four met every speed, facing
+and stop criterion. With two further command sequences and perturbed starts, 10/12 met
+every criterion, including measured forward speed of at least 2 m/s while running.
+The two early terminations occurred with SDK damping and zero command delay. In the shorter
+development routes the same setting completed at 1.91 and 1.82 m/s. All reported delays are
+the delays actually applied to the simulation.
+[Mixed walking and running in the official EDU simulator](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-mixed-walk-run-20261203)

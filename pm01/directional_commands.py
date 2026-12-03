@@ -314,7 +314,16 @@ def drive(a, lines):
             SDK / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml"
         ).joint_override_converter_param.damping_clamp
         sdk.kd = sdk.kd.clip(*clamp)
-    planner = WalkingReference(sdk, cfg, a.bank, a.frames)
+    running = getattr(a, "run_reference", None)
+    calibration = getattr(a, "run_calibration", None)
+    if (running is None) != (calibration is None):
+        raise ValueError("Supply both the running reference and its course calibration")
+    if running is None:
+        planner = WalkingReference(sdk, cfg, a.bank, a.frames)
+    else:
+        from pm01.walk_run_reference import WalkRunReference
+
+        planner = WalkRunReference(sdk, cfg, a.bank, a.frames, a.policy, running, calibration)
     changes = []
     heights = []
     yaws = []
@@ -392,6 +401,7 @@ def drive(a, lines):
             segments=segments,
             bank_sha256=digest(a.bank),
             policy_sha256=digest(a.policy),
+            **(dict(run_sha256=digest(running), calibration_sha256=digest(calibration)) if running else {}),
             requested_frames=a.frames,
             received_frames=len(timings),
             reference_ms_p99=1000 * float(np.quantile(timings, 0.99)),
@@ -413,6 +423,8 @@ if __name__ == "__main__":
         bank.add_argument("--" + key, type=Path, required=True)
     for key in ("policy", "bank", "out"):
         live.add_argument("--" + key, type=Path, required=True)
+    live.add_argument("--run-reference", type=Path, help="Enable the run gait with this packed 2.2 m/s reference")
+    live.add_argument("--run-calibration", type=Path, help="Course calibration for the policy and run reference")
     live.add_argument("--frames", type=int, required=True)
     live.add_argument("--input", type=argparse.FileType("r"), default=sys.stdin)
     live.add_argument("--delay-ms", type=int, choices=(0, 20, 40), default=20)
