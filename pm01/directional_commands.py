@@ -345,9 +345,14 @@ def drive(a, lines):
         sdk.kd = sdk.kd.clip(*clamp)
     running = getattr(a, "run_reference", None)
     calibration = getattr(a, "run_calibration", None)
-    single_support = getattr(a, "single_support_run", False)
-    steer = getattr(a, "steer_while_running", False)
-    use_ramp = getattr(a, "run_target_ramp", False) or single_support
+    ramp_requested = getattr(a, "run_target_ramp", False)
+    single_support = getattr(a, "single_support_run", None)
+    if single_support is None:
+        single_support = running is not None and not ramp_requested
+    steer = getattr(a, "steer_while_running", None)
+    if steer is None:
+        steer = running is not None
+    use_ramp = ramp_requested or single_support
     sdk_zero = a.damping == "sdk" and a.delay_ms == 0
     if (running is None) != (calibration is None):
         raise ValueError("Supply both the running reference and its course calibration")
@@ -476,12 +481,12 @@ if __name__ == "__main__":
         "--run-target-ramp", action="store_true", help="Ramp running targets over 20 ms at zero SDK delay"
     )
     live.add_argument(
-        "--single-support-run", action="store_true",
-        help="Use one standing transfer into a run and ramp the target at zero SDK delay",
+        "--single-support-run", action=argparse.BooleanOptionalAction, default=None,
+        help="Use one standing transfer and ramp the target at zero SDK delay (default with a running reference)",
     )
     live.add_argument(
-        "--steer-while-running", action="store_true",
-        help="Keep the running stride through heading updates on the directional command stream",
+        "--steer-while-running", action=argparse.BooleanOptionalAction, default=None,
+        help="Keep the stride through running heading updates (default with a running reference)",
     )
     live.add_argument("--frames", type=int, required=True)
     live.add_argument("--input", type=argparse.FileType("r"), default=sys.stdin)

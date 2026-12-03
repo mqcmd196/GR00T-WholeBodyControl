@@ -729,7 +729,7 @@ Supply one JSON object per 50 Hz frame. For example, send
 `{"frame": 101}` to retain that command. A later `"gait": "left"` requests a
 body-relative sidestep. Set `FRAMES` to the number of packets in the file.
 
-Across two development routes, all six runs completed and four met every speed, facing
+With the original running entry, all six development runs completed and four met every speed, facing
 and stop criterion. With two further command sequences and perturbed starts, 10/12 met
 every criterion, including measured forward speed of at least 2 m/s while running.
 The two early terminations occurred with SDK damping and zero command delay. In the shorter
@@ -737,8 +737,8 @@ development routes the same setting completed at 1.91 and 1.82 m/s. All reported
 the delays actually applied to the simulation.
 [Mixed walking and running in the official EDU simulator](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-mixed-walk-run-20261203)
 
-For zero external command delay with SDK damping, add `--run-target-ramp` to
-`drive`. During a run the controller compensates the measured change in joint
+At zero external command delay with SDK damping, `drive` ramps the running
+target by default. During a run the controller compensates the measured change in joint
 damping, limited to 0.14 rad, and moves from the previous target to the new
 target in ten 2 ms physics steps. The first step responds to the new command.
 The controller continues to use the previous walking and braking behavior.
@@ -756,7 +756,7 @@ Replay both courses with the command bundle as `PM01_WORK` and a new output dire
 python -m pm01.check_directional_course --workers 2 --output "$OUT/mixed-routes"
 ```
 
-For faster changes from a sidestep into running, `--single-support-run` combines
+The default `--single-support-run` behavior combines
 the target ramp with a single transfer to standing at the requested heading.
 On two further routes at two new starting poses, this raised the number of
 fully qualifying runs from 0/4 with the ramp alone to 2/4. After a left
@@ -764,6 +764,31 @@ sidestep the robot reached 2.03 m/s and stopped on both starts. During the
 short second run after a heading reversal it reached 1.94 m/s. Replay the
 comparison with `--profiles ramp single-support --course pm01/config/turning_run_validation.json`.
 [Matched turns, speeds and braking results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-single-support-run-20261203)
+
+While running, send a packet such as `{"frame": 625, "facing_deg": 15}` to change
+course. The controller keeps its stride phase and turns toward the new heading.
+It accepts further changes during the turn. With two new courses, two starting
+poses, both damping settings and 0/20/40 ms delays, this default met every
+speed, heading and stopping criterion on 22/24 courses. The previous behavior
+restarted the launch on each new heading and qualified on 0/24. Both finished
+all 24 simulations. The two misses occurred at zero delay with nominal damping.
+On the −17° turn, forward speed reached 1.996–1.998 m/s against the 2.0 m/s
+criterion. Replay both profiles with the command below.
+[All routes and drive settings](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-direction-while-running-20261203)
+
+```bash
+python -m pm01.check_directional_course --course pm01/config/running_heading_validation.json \
+  --profiles single-support continuous-turn --delay-ms 0 20 40 --damping sdk nominal \
+  --workers 2 --output "$OUT/running-heading"
+```
+
+In a separate stream with heading updates 0.4 s apart, the minimum speed averaged
+over any half-second of steering was 2.05–2.07 m/s. Both starts at both SDK delays
+(0 and 40 ms) met the steady-speed, heading and braking criteria. Movement in the
+final two seconds of the stop stayed below 4 mm. Use `--no-steer-while-running`
+to reproduce the heading-restart comparison and `--no-single-support-run` to
+restore the earlier running entry.
+[Frequent commands and per-start stopping distances](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-running-stream-changes-20261203)
 
 ### Discrete jumps with 40 ms command delay
 
@@ -930,8 +955,10 @@ and 22/54. The deployed parent still has the higher first-group count of 24/72.
 Add `--reference-action-teacher` to supervise the decoder with actions from the
 frozen parent given the recorded movement and the student's actual body state.
 Only the training loss uses those teacher actions. W&B records the number of
-such frames and the action error. Replay the resulting checkpoint with the
-same short-preview tracker.
+such frames and the action error. Across 49,152 frames the 64-, 128- and
+256-update models completed 44, 43 and 46 of 96 development conditions. The
+deployed parent completed 48/96 and remains in use.
+[Paired teacher supervision and SDK outcomes](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-tracker-paired-oracle-actions-20261203)
 
 For the standing jump, `pm01.hop_action_coverage` compares nested sets of 64,
 256 and 640 perturbed training starts at 20 and 40 ms SDK delay. At 20 ms the
