@@ -648,6 +648,14 @@ on four validation motions, 36 actually started low with non-foot support. Both 
 recorded zero strict recoveries there.
 [Stationary starts and outcomes by clip](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-stationary-floor-starts-20261203)
 
+To prepare a matched training comparison with left and right floor poses, run
+`python -m pm01.mirror_floor_training --source-work "$FLOOR_TEACHER" --output "$MIRRORED_WORK"`.
+This uses the original initial policy, critic, optimizer and schedule. Each accepted
+reflection shares its source clip's sampling probability. The preparation checks the
+official EDU joint axes, named body poses, collisions, floors and joint limits.
+The reflected library for this comparison admitted 21 of 22 floor recordings
+and retained the 48 ordinary motion recordings.
+
 The optional `--sonic "$POLICY"` argument to `pm01.tracker_endpoint_fit` adds supervision from
 the frozen SONIC robot-reference encoder. It compares continuous and quantized codes for the
 true training pose and the short-buffer sensor prediction in the same robot frame. The saved

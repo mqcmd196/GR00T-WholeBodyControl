@@ -22,8 +22,9 @@ def initialize(sdk, gait, weights):
     audit = MotionAudit()
 
 
-def convert(poses, official_model, adapt):
-    model = audit.model
+def convert(poses, official_model, adapt, *, geometry=None):
+    geometry = audit if geometry is None else geometry
+    model = geometry.model
     names = [model.joint(i).name for i in range(1, model.njnt)]
     addresses = [official_model.joint(n).qposadr[0] for n in names]
     if len(set(addresses)) != 24 or sorted(addresses) != list(range(7, 31)):
@@ -39,10 +40,10 @@ def convert(poses, official_model, adapt):
     errors = []
     for f in (0, len(q) // 2, len(q) - 1):
         sdk_data.qpos[:] = poses[f]
-        audit.data.qpos[:] = np.r_[poses[f, :7], q[f]]
+        geometry.data.qpos[:] = np.r_[poses[f, :7], q[f]]
         mujoco.mj_forward(official_model, sdk_data)
-        mujoco.mj_forward(model, audit.data)
-        errors.extend(np.linalg.norm(audit.data.xpos[i] - sdk_data.xpos[j]) for i, j in bodies)
+        mujoco.mj_forward(model, geometry.data)
+        errors.extend(np.linalg.norm(geometry.data.xpos[i] - sdk_data.xpos[j]) for i, j in bodies)
     fk_error = float(max(errors))
     if fk_error > 0.001:
         raise ValueError(f"Named-body FK disagreement {fk_error:.6f} m")
@@ -54,12 +55,12 @@ def convert(poses, official_model, adapt):
         mid = limits.mean(axis=1)[:, None]
         low, high = (mid + 0.9 * (limits - mid)).T
         bounded = q.clip(low, high)
-        floor = VertexFloorLimit(model, audit)
+        floor = VertexFloorLimit(model, geometry)
         lift = np.empty(len(q))
         for f in range(len(q)):
-            audit.data.qpos[:] = np.r_[root[f], quat[f], bounded[f]]
-            mujoco.mj_forward(model, audit.data)
-            lift[f] = max(0.0, -floor.minimum(audit.data))
+            geometry.data.qpos[:] = np.r_[root[f], quat[f], bounded[f]]
+            mujoco.mj_forward(model, geometry.data)
+            lift[f] = max(0.0, -floor.minimum(geometry.data))
         # Least nonnegative envelope that clears the mesh everywhere and
         # changes by at most 4 mm per 20 ms tick.
         for j in range(1, len(lift)):
