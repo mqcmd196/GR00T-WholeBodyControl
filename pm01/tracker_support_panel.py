@@ -30,7 +30,14 @@ def full_body_agent(row, n):
     with tempfile.TemporaryDirectory() as tmp:
         recording = Path(tmp) / "pose_000000.npz"
         np.savez(recording, smpl_joints=local, body_quat_w=quat, frame_index=np.arange(len(local)))
-        windows = list(buffered_packets(pose_frames(recording), getattr(args, "smpl_lookahead", 9), forecast=getattr(args, "smpl_forecast", False)))
+        windows = list(
+            buffered_packets(
+                pose_frames(recording),
+                getattr(args, "smpl_lookahead", 9),
+                forecast=getattr(args, "smpl_forecast", False),
+                pose_forecast=pico_model,
+            )
+        )
     np.testing.assert_array_equal(np.stack([p["local_joints"][0] for p in windows]), local)
     packets = {k: np.stack([p[k] for p in windows]) for k in ("local_joints", "root_wxyz")}
     return Replay(smpl, "smpl_stream", packets)
@@ -100,8 +107,13 @@ def evaluate(row):
 
 
 def run(a):
-    global args, actor, tracker, smpl, cfg, g, gnames, clamp, refs
+    global args, actor, tracker, smpl, cfg, g, gnames, clamp, refs, pico_model
     args = a
+    pico_model = None
+    if getattr(a, "pico_forecast", None):
+        from pm01.pico_forecast import PoseForecast
+
+        pico_model = PoseForecast(a.pico_forecast)
     torch.set_num_threads(1)
     cfg = settings()
     actor = load_actor(a.policy)
@@ -159,6 +171,8 @@ def run(a):
         missing_recordings=missing,
         independent_test_used=False,
     )
+    if pico_model is not None:
+        metadata["pico_forecast_sha256"] = digest(a.pico_forecast)
     if getattr(a, "measure_ankles", False):
         metadata["measure_ankles"] = True
     if getattr(a, "hold_planted_ankle", False):
@@ -211,6 +225,7 @@ if __name__ == "__main__":
     p.add_argument(
         "--smpl-forecast", action="store_true", help="Extrapolate unobserved SMPL frames from measured motion"
     )
+    p.add_argument("--pico-forecast", type=Path, help="Learned 60 ms local-joint PICO prediction")
     p.add_argument("--smpl-lookahead", type=int, choices=range(10), default=9)
     p.add_argument(
         "--ankle-dropout", action="store_true", help="Drop the left ankle at 25% and right at 50% for 0.4 s each"
@@ -222,6 +237,8 @@ if __name__ == "__main__":
         help="Hold only recently stationary ankles in world space during brief outages",
     )
     a = p.parse_args()
+    if a.pico_forecast and (not a.smpl or a.smpl_lookahead != 3):
+        p.error("A PICO forecast requires SMPL input with 60 ms lookahead")
     if a.hold_planted_ankle and not a.tracker:
         p.error("Stationary ankle holding requires a tracker adapter")
     if (

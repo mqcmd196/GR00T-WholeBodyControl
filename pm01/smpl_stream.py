@@ -56,10 +56,13 @@ def _forecast_tail(frames, observed, key):
     return frames
 
 
-def buffered_packets(packets, lookahead=9, *, forecast=False):
+def buffered_packets(packets, lookahead=9, *, forecast=False, pose_forecast=None):
     """Emit a ten-sample horizon after 0–9 future packets. Forecast the padded tail when requested."""
     if not isinstance(lookahead, int) or not 0 <= lookahead <= 9:
         raise ValueError("SMPL lookahead must be a whole number of frames from 0 to 9")
+    if pose_forecast is not None and lookahead != 3:
+        raise ValueError("The PICO predictor uses three future input frames")
+    past = deque(maxlen=11)
     window = deque()
 
     def oldest(extrapolate=False):
@@ -69,7 +72,9 @@ def buffered_packets(packets, lookahead=9, *, forecast=False):
         first = dict(window.popleft())
         for key in channels:
             first[key] = np.stack([p[key] for p in samples])
-            if extrapolate:
+            if extrapolate and pose_forecast is not None and key == "local_joints":
+                first[key][count:] = pose_forecast.predict(past)
+            elif extrapolate:
                 _forecast_tail(first[key], count, key)
         if "wrist" in first:
             first["wrist"] = np.stack([p["wrist"] for p in samples])
@@ -86,6 +91,8 @@ def buffered_packets(packets, lookahead=9, *, forecast=False):
             raise ValueError("SMPL input format changed during playback")
         channels = keys
         sample = dict(packet)
+        if pose_forecast is not None and keys == ("pose_aa",):
+            raise ValueError("The PICO predictor requires local_joints and root_wxyz")
         if keys == ("pose_aa",):
             pose = np.asarray(packet["pose_aa"], dtype=np.float32)
             if pose.shape not in ((72,), (24, 3)) or not np.isfinite(pose).all():
@@ -111,9 +118,11 @@ def buffered_packets(packets, lookahead=9, *, forecast=False):
             if wrist.shape != (6,) or not np.isfinite(wrist).all():
                 raise ValueError("Expected six finite wrist values per buffered input frame")
             sample["wrist"] = wrist
+        if pose_forecast is not None:
+            past.append(sample["local_joints"])
         window.append(sample)
         if len(window) == lookahead + 1:
-            yield oldest(forecast)
+            yield oldest(forecast or pose_forecast is not None)
     while window:
         yield oldest()
 

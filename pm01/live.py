@@ -91,8 +91,16 @@ def play(args, output, lines=None):
         if buffered_smpl:
             from pm01.smpl_stream import buffered_packets
 
+            predictor = None
+            if getattr(args, "pico_forecast", None):
+                from pm01.pico_forecast import PoseForecast
+
+                predictor = PoseForecast(args.pico_forecast)
             packets = buffered_packets(
-                packets, getattr(args, "smpl_lookahead", 9), forecast=getattr(args, "smpl_forecast", False)
+                packets,
+                getattr(args, "smpl_lookahead", 9),
+                forecast=getattr(args, "smpl_forecast", False),
+                pose_forecast=predictor,
             )
         if tracker_fit is not None:
             packets = buffer_trackers(
@@ -234,6 +242,7 @@ def play(args, output, lines=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--work", type=Path, required=True)
+    p.add_argument("--pico-forecast", type=Path, help="Fitted local-joint predictor for a 60 ms PICO SIM buffer")
     p.add_argument("--smpl-forecast", action="store_true", help="Extrapolate unobserved SMPL frames from measured motion")
     p.add_argument("--smpl-lookahead", type=int, choices=range(10), default=9, help="Future frames in buffered SMPL mode at 50 Hz")
     p.add_argument("--sdk", type=Path)
@@ -286,6 +295,8 @@ def main():
         p.error(
             "--tracker-reference requires standalone headset input with learned hands and no separate adapter"
         )
+    if a.pico_forecast and (a.mode != "smpl" or a.smpl_preview != "buffered" or a.smpl_lookahead != 3):
+        p.error("--pico-forecast needs buffered SMPL with three frames of measured preview")
     if a.smpl_forecast and (a.mode != "smpl" or a.smpl_preview != "buffered" or a.smpl_lookahead not in range(1, 9)):
         p.error("--smpl-forecast needs buffered SMPL and 1 through 8 frames of measured preview")
     if a.smpl_preview == "buffered" and a.mode != "smpl":

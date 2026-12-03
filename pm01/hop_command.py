@@ -180,6 +180,12 @@ def replay(a):
             or any(v.shape != (6,) or not np.isfinite(v).all() or (abs(v) > limits).any() for v in gains.values())
         ):
             raise ValueError("Invalid feedback gains or incompatible hop command")
+    landing_path = getattr(a, "landing", None)
+    landing = None
+    if landing_path is not None:
+        from pm01.fit_hop_landing import LandingCommand, load_selection
+
+        landing = load_selection(landing_path, study["standing_controller"], study["command"], study["sources"])
     joints = pitch_roll_joints(sdk)
     rows = []
     with np.load(a.model / "command.npz", allow_pickle=False) as bank:
@@ -194,6 +200,8 @@ def replay(a):
                         if gains
                         else Command(actor, standing, bank, ms)
                     )
+                    if landing is not None and ms == 40 and gain == "sdk":
+                        controller = LandingCommand(controller, landing, sdk)
                     r = simulate(sdk, cfg, controller, ref, ms // 20)
                     r.pop("velocity_xy_m_s")
                     physical = evaluate_jump(
@@ -206,6 +214,7 @@ def replay(a):
             standing_controller=digest(a.policy),
             command=study["command"],
             balance=digest(a.balance) if a.balance else None,
+            **({"landing_sha256": digest(landing_path)} if landing_path else {}),
             cases=rows,
             passed=sum(r["success"] and r["completed"] for r in rows),
             conditions=len(rows),
@@ -224,7 +233,11 @@ if __name__ == "__main__":
             cmd.add_argument("--starts", type=int, default=18)
         else:
             cmd.add_argument("--model", type=Path, required=True)
-            cmd.add_argument("--balance", type=Path, help="Optional fitted SIM pitch and roll feedback selection")
+            adaptation = cmd.add_mutually_exclusive_group()
+            adaptation.add_argument("--balance", type=Path, help="Fitted SIM pitch and roll feedback selection")
+            adaptation.add_argument(
+                "--landing", type=Path, help="SIM landing correction trained for SDK damping at 40 ms"
+            )
             cmd.add_argument("--seeds", type=int, nargs="+", required=True)
     a = p.parse_args()
     if a.method == "fit":

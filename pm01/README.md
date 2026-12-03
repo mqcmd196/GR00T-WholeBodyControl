@@ -716,3 +716,51 @@ The two early terminations occurred with SDK damping and zero command delay. In 
 development routes the same setting completed at 1.91 and 1.82 m/s. All reported delays are
 the delays actually applied to the simulation.
 [Mixed walking and running in the official EDU simulator](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-mixed-walk-run-20261203)
+
+### Discrete jumps with 40 ms command delay
+
+Fit the landing correction on perturbed training starts in the official simulator. Replay a
+separate population with the same standing policy, jump command and three training references.
+The landing correction applies only to the SDK damping setting at 40 ms.
+
+```bash
+python -m pm01.fit_hop_landing --policy "$POLICY" --model "$COMMAND_DIR" \
+  --sources "$COMMAND_DIR/sources.json" --output "$OUT/landing"
+python -m pm01.hop_command replay --policy "$POLICY" --model "$COMMAND_DIR" \
+  --sources "$COMMAND_DIR/sources.json" --landing "$OUT/landing/selection.json" \
+  --seeds 319015 319032 319061 319087 319091 319114 319125 319173 \
+  --out "$OUT/landing-replay.json"
+```
+
+With the fixed command, 0/16 starts in the 40 ms SDK setting completed a jump. The
+correction completed 2/8 and 1/8 in the two validation groups. Each of the three cleared
+both feet for seven control frames, landed on the feet and finished the standing hold.
+Across all six damping/delay settings, 32/96 became 35/96. A further 64 training starts
+produced two successful demonstrations. To export successful 50 Hz actions paired with
+their SONIC observations, run `pm01.hop_landing_samples` with the same policy, command and
+sources, the fitted `--selection` and `--fit-protocol`, and a fresh `--first-seed`,
+`--count` and `--output`. The manifest records each attempted start, the strict physical
+outcome and the geometry check for each exported motion.
+
+### Short-buffer PICO full-body replay
+
+For a local PICO-format recording containing SMPL-24 joint positions and root quaternions,
+the optional learned predictor uses the previous measurements to fill the six missing
+poses after the 60 ms buffer. The 180 ms measured-input mode remains the default for buffered replay.
+
+```bash
+python -m pm01.pico_forecast --pairs "$EXPANDED_PAIRS" --smpl-dir "$SMPL_DIR" \
+  --reserve "$RESERVED_PEOPLE" --output "$OUT/pico-forecast"
+python -m pm01.pico_recording "$RECORDING" | \
+  python -m pm01.live --work "$PM01_WORK" --policy "$POLICY" --mode smpl \
+    --adapter "$PM01_WORK/modes/smpl.pt" --smpl-preview buffered --smpl-lookahead 3 \
+    --pico-forecast "$OUT/pico-forecast/forecast.npz"
+```
+
+The fit used 5,896 training recordings from 231 people. It kept 79/90 development
+completions. Against the existing 60 ms extrapolation it changed two unseen-person SIM
+panels from 49/72 to 47/72 and from 26/48 to 34/48. The result makes the fitted predictor
+an experimental option. Those panels use paired motion recordings in the PICO packet
+layout. To reproduce the expanded input cache, run `pm01.extend_tracker_pairs` with
+the original `--cache`, `--pairs`, `--library`, `--bones`, `--reserve` and a fresh
+`--output`. It preserves the old rows and appends eligible subject-disjoint recordings.

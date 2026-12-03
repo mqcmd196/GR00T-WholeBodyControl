@@ -69,3 +69,35 @@ def test_short_forecast_uses_only_received_frames_and_preserves_measured_ankles(
     last = list(stream)[-1]
     assert last["frame"] == last["latest_input_frame"] == 11
     np.testing.assert_allclose(last["local_joints"], 0.11)
+
+
+def test_learned_pico_forecast_reads_only_available_history_and_flushes_at_eof(tmp_path):
+    from pm01.pico_forecast import HORIZON, LAGS, PoseForecast
+
+    weights = np.zeros((72 * len(LAGS), 72 * HORIZON), dtype=np.float32)
+    for i in range(HORIZON):
+        weights[:72, 72 * i : 72 * (i + 1)] = np.eye(72) * (i + 1)
+    path = tmp_path / "weights.npz"
+    np.savez(path, weights=weights, lags=LAGS, fps=50, lookahead=3)
+    model = PoseForecast(path)
+    consumed = []
+
+    def stream():
+        for i in range(15):
+            consumed.append(i)
+            yield dict(frame=i, local_joints=np.full((24, 3), i * 0.01), root_wxyz=[1, 0, 0, 0])
+
+    count = 0
+    for i, row in enumerate(buffered_packets(stream(), 3, pose_forecast=model)):
+        latest = min(14, i + 3)
+        assert row["latest_input_frame"] == consumed[-1] == latest
+        ticks = i + np.arange(10)
+        if i + 3 > latest:
+            ticks = np.minimum(ticks, latest)
+        np.testing.assert_allclose(row["local_joints"][:, 7, 1], 0.01 * ticks, atol=1e-6)
+        count += 1
+    assert count == 15
+    with pytest.raises(ValueError, match="three"):
+        list(buffered_packets([], 9, pose_forecast=model))
+    with pytest.raises(ValueError, match="local_joints"):
+        list(buffered_packets([dict(frame=0, pose_aa=np.zeros(72))], 3, pose_forecast=model))
