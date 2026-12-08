@@ -1191,7 +1191,9 @@ in-range frame, follows the remaining recording and measures a two-second
 standing hold. All offsets are 50 Hz frames. Delays and perturbations are paired
 across offsets. In three recordings from one training person the teacher could
 hold after a later loaded start at multiple delays, while none of the original
-starts succeeded in this sweep.
+starts succeeded in this sweep. Those three original starts carried their largest
+early non-foot load on an elbow in the unperturbed zero-delay SDK trial.
+[Per-recording sweep and paired teacher results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-stationary-phase-transfer-496128)
 
 Two training preparations share the original weights, Adam state and tracking
 limits. Each command writes to a fresh directory. The first adds reset frames
