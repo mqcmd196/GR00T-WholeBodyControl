@@ -36,6 +36,15 @@ def final_pose_hold(ref):
     return result
 
 
+def remaining_reference(ref, start):
+    """Start at a later reference frame while retaining its original velocities and preview."""
+    if start < 0 or start >= len(ref["future"]):
+        raise ValueError("Start frame outside the motion")
+    remaining = {key: values[start:] for key, values in ref.items()}
+    remaining["future"] = remaining["future"] - start
+    return remaining
+
+
 def strict_rise(sdk):
     return bool(
         sdk.initial_height < 0.45
@@ -103,8 +112,13 @@ def run(args):
         hold_ticks=HOLD_TICKS,
         cases=[],
     )
-    for r in plan:
-        original = refs[r["key"]]
+    frames = getattr(args, "start_frames", [0])
+    if not frames or min(frames) < 0 or len(set(frames)) != len(frames):
+        raise ValueError("Expected distinct nonnegative start frames")
+    trials = [(r, start) for r in plan for start in frames if start < len(refs[r["key"]]["future"])]
+    result["start_frames"] = frames
+    for r, start in trials:
+        original = remaining_reference(refs[r["key"]], start)
         boundary = len(original["future"])
         ref = final_pose_hold(original)
         for seed in args.seeds:
@@ -137,6 +151,7 @@ def run(args):
                         result["cases"].append(
                             dict(
                                 clip=r["key"],
+                                start_frame=start,
                                 seed=seed,
                                 damping=damping,
                                 delay_ms=ms,
@@ -162,6 +177,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for field in ("plan", "sonic", "teacher", "output"):
         parser.add_argument("--" + field, required=True, type=Path)
+    parser.add_argument(
+        "--start-frames", type=int, nargs="+", default=[0],
+        help="Replay the remaining recording from rest at each in-range 50 Hz frame",
+    )
     parser.add_argument("--split", required=True, choices=("train", "validation"))
     parser.add_argument("--seeds", required=True, nargs="+", type=int)
     parser.add_argument(

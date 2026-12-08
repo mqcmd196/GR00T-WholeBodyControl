@@ -101,3 +101,31 @@ def test_hold_preserves_every_original_command_and_stops_reference_velocity(monk
     assert np.all(out["dof_vel"][n:] == 0)
     assert np.all(out["dof_pos"][n:] == ref["dof_pos"][-1])
     assert np.all(out["future"][n:] == np.arange(n, n + HOLD_TICKS)[:, None])
+
+
+def test_floor_phase_rebase_keeps_the_original_preview(monkeypatch, tmp_path):
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01.floor_stand_handoff import remaining_reference
+
+    q = np.arange(14)
+    future = np.minimum(q[:, None] + np.arange(10)[None, :], len(q) - 1)
+    remaining = remaining_reference(dict(dof_pos=q, future=future), 5)
+    np.testing.assert_array_equal(remaining["dof_pos"][remaining["future"]], q[future[5:]])
+    with pytest.raises(ValueError):
+        remaining_reference(dict(dof_pos=q, future=future), 14)
+
+
+def test_supported_phase_needs_repeatable_holds_and_loaded_intermediate_starts(monkeypatch, tmp_path):
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01.prepare_floor_phase_replay import phase_candidates
+
+    rows = [
+        dict(start_frame=f, seed=s, damping=d, delay_ms=t, controller="teacher", floor_start=True,
+             early_peak_nonfoot_weight_fraction=0.01 if f == 10 else 0.6,
+             strict_hold=f == 30 and t in (0, 20))
+        for f in (0, 10, 20, 30) for s in (0, 1) for d in ("sdk", "nominal") for t in (0, 20, 40)
+    ]
+    assert phase_candidates(rows) == [0, 20, 30]
+    assert phase_candidates([{**r, "strict_hold": r["strict_hold"] and r["seed"] == 0} for r in rows]) == []
+    with pytest.raises(ValueError, match="same damping"):
+        phase_candidates(rows[:-1])

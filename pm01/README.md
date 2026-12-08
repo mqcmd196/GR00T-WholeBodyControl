@@ -1173,3 +1173,35 @@ and retimed recordings using the same teacher and seeds. Of 324 paired training
 starts with low pelvis and non-foot contact, 78 recovered with the original
 timing and 45 with the retimed motion. The original timing remains in use.
 [Perturbed stationary starts and final foot support](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-floor-stationary-command-clock-20261203)
+
+### Stationary floor starts and knee support
+
+At 3,600 updates the teacher trained with stationary resets rose in 111 of 396
+training trials. The earlier teacher rose in 78 under the same conditions. In the
+four held-out floor recordings, both reached zero recoveries at all six
+checkpoints with the recorded starting velocities. Of the 72 stationary trials,
+36 had a low pelvis and early non-foot support. The stationary-start teacher
+recovered in zero of those 36. On the separate four-person kneeling panel it
+rose and held for two seconds in 3/72 trials. The common SONIC controller held
+in 11/72. [Stationary floor starts and physical holds](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-rest-starts-sdk-496128)
+
+To investigate where a rise fails, pass `--start-frames 0 10 20 30 40 50` to
+`python -m pm01.floor_stand_handoff`. The simulator starts at rest in each
+in-range frame, follows the remaining recording and measures a two-second
+standing hold. All offsets are 50 Hz frames. Delays and perturbations are paired
+across offsets. In three recordings from one training person the teacher could
+hold after a later loaded start at multiple delays, while none of the original
+starts succeeded in this sweep.
+
+Two training preparations share the original weights, Adam state and tracking
+limits. Each command writes to a fresh directory. The first adds reset frames
+between a loaded start and the first repeatable hold on that recording. The
+second takes windows with measured knee support and balances new sampling mass
+by training person. It checks the recording and person split against the catalog.
+
+```bash
+python -m pm01.prepare_floor_phase_replay --parent "$STATIONARY_RUN" \
+  --reports "$SWEEP/physical-0.json" "$SWEEP/physical-1.json" --output "$OUT/phase-training"
+python -m pm01.prepare_knee_training --parent "$STATIONARY_RUN" \
+  --studies "$SUPPORT_WINDOWS" --output "$OUT/knee-training"
+```
