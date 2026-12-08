@@ -38,23 +38,29 @@ def phase_candidates(cases):
     return []
 
 
-def prepare(parent, reports, output):
+def prepare(parent, reports, output, plans=None):
     training = {
-        r["key"]
+        r["key"]: r["sha256"]
         for r in read(parent / "training-panel.json")["motions"]
         if r["group"] == "recording" and r["split"] == "train"
     }
+    panels = {}
+    for plan in plans or [parent / "training-panel.json"]:
+        panels[digest(plan)] = {r["key"]: r["sha256"] for r in read(plan)["motions"] if r["split"] == "train"}
     model = digest(parent / "teacher/last.pt")
     grouped = defaultdict(list)
     for report_path in reports:
         report = read(report_path)
         if report["split"] != "train" or report["teacher"] != model or report["hold_ticks"] != 100:
             raise ValueError("Expected stationary training cases with the audited teacher and two-second hold")
+        panel = panels.get(report["plan"])
+        if panel is None:
+            raise ValueError("Supply the motion plan that produced each phase sweep")
         for r in report["cases"]:
-            if r["clip"] not in training:
+            if r["clip"] not in training or panel.get(r["clip"]) != training[r["clip"]]:
                 raise ValueError("Expected original training recordings only")
             grouped[r["clip"]].append(r)
-    if set(grouped) != training:
+    if set(grouped) != set(training):
         raise ValueError("Missing training recordings in the phase sweep")
     new = {}
     for key, rows in grouped.items():
@@ -96,5 +102,6 @@ if __name__ == "__main__":
     for name in ("parent", "output"):
         p.add_argument("--" + name, required=True, type=Path)
     p.add_argument("--reports", nargs="+", type=Path, required=True)
+    p.add_argument("--plans", nargs="+", type=Path, help="Source manifests if the sweep used smaller panels")
     a = p.parse_args()
-    prepare(a.parent, a.reports, a.output)
+    prepare(a.parent, a.reports, a.output, a.plans)

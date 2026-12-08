@@ -116,6 +116,8 @@ def run(args):
     if not frames or min(frames) < 0 or len(set(frames)) != len(frames):
         raise ValueError("Expected distinct nonnegative start frames")
     trials = [(r, start) for r in plan for start in frames if start < len(refs[r["key"]]["future"])]
+    if not trials:
+        raise ValueError("No recording contains any of the requested start frames")
     result["start_frames"] = frames
     for r, start in trials:
         original = remaining_reference(refs[r["key"]], start)

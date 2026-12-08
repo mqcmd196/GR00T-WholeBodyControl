@@ -1203,7 +1203,8 @@ by training person. It checks the recording and person split against the catalog
 
 ```bash
 python -m pm01.prepare_floor_phase_replay --parent "$STATIONARY_RUN" \
-  --reports "$SWEEP/physical-0.json" "$SWEEP/physical-1.json" --output "$OUT/phase-training"
+  --reports "$SWEEP/physical-0.json" "$SWEEP/physical-1.json" \
+  --plans "$SWEEP/train-0.json" "$SWEEP/train-1.json" --output "$OUT/phase-training"
 python -m pm01.prepare_knee_training --parent "$STATIONARY_RUN" \
   --studies "$SUPPORT_WINDOWS" --output "$OUT/knee-training"
 ```
