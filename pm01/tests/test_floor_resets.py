@@ -129,3 +129,38 @@ def test_supported_phase_needs_repeatable_holds_and_loaded_intermediate_starts(m
     assert phase_candidates([{**r, "strict_hold": r["strict_hold"] and r["seed"] == 0} for r in rows]) == []
     with pytest.raises(ValueError, match="same damping"):
         phase_candidates(rows[:-1])
+
+
+def test_teacher_trial_rejects_another_runs_outputs(monkeypatch, tmp_path):
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01.floor_trial_stage import verify
+    from pm01.paths import digest, write
+
+    stage = tmp_path / "teacher"
+    stage.mkdir()
+    monkeypatch.setenv("PM01_STAGE_DIR", str(stage))
+    monkeypatch.setenv("PM01_STAGE", "teacher")
+    monkeypatch.setenv("PM01_GROUP", "expected")
+    monkeypatch.setenv("PM01_TOTAL", "600")
+    (stage / "train.yaml").write_text(
+        "experiment_dir: ${oc.env:PM01_STAGE_DIR}\nmanager_env:\n  commands:\n    motion:\n"
+        "      motion_lib_cfg:\n        motion_file: ${oc.env:PM01_WORK}/data/train.pkl\n"
+    )
+    torch.save({"updates": 0}, stage / "initial.pt")
+    (stage / "last.pt").write_bytes((stage / "initial.pt").read_bytes())
+    write(tmp_path / "decision.json", {"source_actor_critic_adam_scheduler": digest(stage / "initial.pt")})
+    verify(tmp_path, completed=False)
+    monkeypatch.setenv("PM01_STAGE_DIR", str(tmp_path))
+    with pytest.raises(ValueError, match="must agree"):
+        verify(tmp_path, completed=False)
+    monkeypatch.setenv("PM01_STAGE_DIR", str(stage))
+    write(stage / "progress.json", {"updates": 600})
+    write(stage / "complete.json", {"updates": 600, "wandb_url": "https://example.org/runs/another-teacher"})
+    with pytest.raises(ValueError, match="unused"):
+        verify(tmp_path, completed=False)
+    with pytest.raises(ValueError, match="completion"):
+        verify(tmp_path, completed=True)
+    torch.save({"updates": 600}, stage / "update-600.pt")
+    (stage / "last.pt").write_bytes((stage / "update-600.pt").read_bytes())
+    write(stage / "complete.json", {"updates": 600, "wandb_url": "https://example.org/runs/expected-teacher"})
+    verify(tmp_path, completed=True)

@@ -1208,3 +1208,10 @@ python -m pm01.prepare_floor_phase_replay --parent "$STATIONARY_RUN" \
 python -m pm01.prepare_knee_training --parent "$STATIONARY_RUN" \
   --studies "$SUPPORT_WINDOWS" --output "$OUT/knee-training"
 ```
+
+When submitting either prepared teacher, set `PM01_WORK` to that trial and
+`PM01_STAGE_DIR` to its `teacher` subdirectory. Before starting Isaac, run
+`python -m pm01.floor_trial_stage --work "$TRIAL"` using the independently
+selected trial path. This checks the resolved training data and output paths,
+initial weights and unused output directory. After training, repeat with
+`--completed` to check the final weights, update count and W&B run ID.
