@@ -5,13 +5,15 @@ import pytest
 import torch
 
 
-def test_stationary_phases_and_physics_readback():
+@pytest.mark.parametrize("time_dtype", [torch.int32, torch.int64])
+def test_stationary_phases_and_physics_readback(time_dtype):
     from pm01.stationary_floor_sampling import StationaryFloorStarts
 
     s = StationaryFloorStarts(["walk", "floor"], [55, 80], {"floor": [0, 22]}, 1, "cpu")
     motions = torch.tensor([0, 1, 0, 1, 1])
-    times = torch.tensor([6, 7, 8, 9, 10])
+    times = torch.tensor([6, 7, 8, 9, 10], dtype=time_dtype)
     sampled, resting = s.sample([10, 11, 12, 13, 14], motions, times)
+    assert sampled.dtype == times.dtype
     assert torch.equal(resting, torch.tensor([11, 13, 14]))
     assert sampled[[0, 2]].tolist() == [6, 8]
     assert set(sampled[[1, 3, 4]].tolist()) <= {0, 22}

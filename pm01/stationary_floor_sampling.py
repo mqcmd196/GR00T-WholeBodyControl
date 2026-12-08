@@ -30,7 +30,7 @@ class StationaryFloorStarts:
         keys = motion_ids[chosen]
         slots = (torch.rand(keys.shape, device=times.device) * sizes[chosen]).long()
         out = times.clone()
-        out[chosen] = self.frames[keys, slots]
+        out[chosen] = self.frames[keys, slots].to(dtype=times.dtype)
         self.counts.index_put_((keys, slots), torch.ones_like(slots), accumulate=True)
         return out, torch.as_tensor(env_ids, device=times.device)[chosen]
 
