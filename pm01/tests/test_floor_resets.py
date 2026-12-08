@@ -5,6 +5,35 @@ import pytest
 import torch
 
 
+def test_knee_policy_uses_first_measured_support_and_resets_each_rollout(monkeypatch, tmp_path):
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01 import floor_policy_reflection as module
+
+    transform = SimpleNamespace(observations=lambda x: -x, matrix=torch.eye(2))
+    monkeypatch.setattr(module, "PolicyReflection", lambda _: transform)
+    sdk = SimpleNamespace(
+        m=SimpleNamespace(body=lambda _: SimpleNamespace(id=7)),
+        nonfoot_load=lambda loads: loads,
+        weight_n=100.0,
+        initial_height=0.32,
+    )
+    policy = module.KneeStartPolicy(lambda x: x, sdk)
+    obs = torch.tensor([[2.0, 3.0]])
+    steps = [
+        (0, {7: 6}, obs),
+        (1, {7: 15}, -obs),
+        (2, {3: 50}, -obs),
+        (0, {3: 12}, obs),
+        (1, {7: 20}, obs),
+        (0, {}, obs),
+        (7, {7: 39}, obs),
+    ]
+    for tick, loads, expected in steps:
+        assert torch.equal(policy.at(obs, None, tick, loads, sdk), expected)
+    sdk.initial_height = 0.8
+    assert torch.equal(policy.at(obs, None, 0, {7: 42}, sdk), obs)
+
+
 @pytest.mark.parametrize("time_dtype", [torch.int32, torch.int64])
 def test_stationary_phases_and_physics_readback(time_dtype):
     from pm01.stationary_floor_sampling import StationaryFloorStarts

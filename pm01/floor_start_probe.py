@@ -103,6 +103,11 @@ def run(args):
     cfg = settings()
     actor = load_actor(args.policy, student=not args.direct_teacher)
     sdk = RestingFloorStart(cfg)
+    reflect_left_knee = getattr(args, "reflect_left_knee", False)
+    if reflect_left_knee:
+        from pm01.floor_policy_reflection import KneeStartPolicy
+
+        actor = KneeStartPolicy(actor, sdk)
     nominal = sdk.kd.copy()
     clamp = OmegaConf.load(
         SDK / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml"
@@ -144,6 +149,10 @@ def run(args):
                             recovered=bool(
                                 started_on_floor and stable and result["completed"] and outcome["stood_after_low"]
                             ),
+                            **(
+                                dict(reflected=actor.reflected, support_tick=actor.support_tick)
+                                if reflect_left_knee else {}
+                            ),
                         )
                     )
         write(args.output.with_suffix(".partial.json"), cases)
@@ -154,6 +163,7 @@ def run(args):
             policy=digest(args.policy),
             direct_teacher=args.direct_teacher,
             stationary_initial_velocity=True,
+            **(dict(reflect_left_knee=True) if reflect_left_knee else {}),
             cases=cases,
         ),
     )
@@ -164,6 +174,9 @@ if __name__ == "__main__":
     for key in ("plan", "policy", "output"):
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--direct-teacher", action="store_true")
+    parser.add_argument(
+        "--reflect-left-knee", action="store_true", help="Evaluate policy reflection on left-knee starts"
+    )
     parser.add_argument("--seeds", type=int, nargs="+", required=True, help="Zero uses the recorded pose at rest")
     args = parser.parse_args()
     if min(args.seeds) < 0 or len(set(args.seeds)) != len(args.seeds):

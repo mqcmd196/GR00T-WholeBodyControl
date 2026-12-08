@@ -63,8 +63,9 @@ def replay(case, *, output):
             damping=gain,
             seed=seed,
             run_target_ramp=mode == "ramp",
-            single_support_run=mode in ("single-support", "continuous-turn"),
-            steer_while_running=mode == "continuous-turn",
+            single_support_run=mode in ("single-support", "continuous-turn", "continuous-turn-nominal-ramp"),
+            steer_while_running=mode in ("continuous-turn", "continuous-turn-nominal-ramp"),
+            ramp_nominal_run=mode == "continuous-turn-nominal-ramp",
             out=out,
         ),
         commands(seq),
@@ -89,7 +90,8 @@ if __name__ == "__main__":
     parser.add_argument("--delay-ms", type=int, nargs="+", choices=(0, 20, 40), default=[0])
     parser.add_argument("--damping", nargs="+", choices=("sdk", "nominal"), default=["sdk"])
     parser.add_argument(
-        "--profiles", nargs="+", choices=("standard", "ramp", "single-support", "continuous-turn"),
+        "--profiles", nargs="+",
+        choices=("standard", "ramp", "single-support", "continuous-turn", "continuous-turn-nominal-ramp"),
         default=["standard", "ramp"]
     )
     args = parser.parse_args()

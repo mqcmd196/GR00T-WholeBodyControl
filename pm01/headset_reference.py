@@ -127,6 +127,15 @@ def buffered_packets(
             valid = [False, False]
             positions = np.vstack([positions, np.zeros((2, 3))])
             rotations = np.vstack([rotations, np.tile([0, 0, 0, 1], (2, 1))])
+        elif allow_ankle_disconnect and np.shape(positions) == (4, 3):
+            flags = np.asarray(valid)
+            if flags.shape != (2,) or flags.dtype != bool or flags.sum() != 1:
+                raise ValueError("A four-pose packet must identify the one tracked ankle using ankle_valid")
+            if np.shape(rotations) != (4, 4):
+                raise ValueError("Expected four matching tracker orientations")
+            missing = 3 if not flags[0] else 4
+            positions = np.insert(positions, missing, [0, 0, 0], axis=0)
+            rotations = np.insert(rotations, missing, [0, 0, 0, 1], axis=0)
         flags = None if valid is None else [valid]
         xyz, rot = validated_poses([positions], [rotations], flags)
         xyz = TO_ROBOT.apply(xyz[0]) * scale
@@ -372,6 +381,7 @@ def load_state(state):
 
     if state["format"] not in (
         "pm01-inferred-ankles-v1",
+        "pm01-single-ankle-fill-v1",
         "pm01-tracker-leg-history-v1",
         "pm01-tracker-leg-feedback-v1",
         "pm01-tracker-symmetry-v1",
@@ -391,6 +401,10 @@ def load_state(state):
         from pm01.ankle_completion import CompletedAnkles
 
         return CompletedAnkles(load_state(state["parent"]), state).eval()
+    if state["format"] == "pm01-single-ankle-fill-v1":
+        from pm01.ankle_completion import SingleAnkleCompletion
+
+        return SingleAnkleCompletion(load_state(state["parent"]), state).eval()
     if state["format"] == "pm01-tracker-leg-history-v1":
         from pm01.tracker_leg_history import LegHistory
 

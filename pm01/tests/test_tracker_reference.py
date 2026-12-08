@@ -232,6 +232,29 @@ def test_reconnected_ankles_match_explicit_validity_packets():
         list(buffered_packets(variable, allow_ankle_disconnect=True, **opt))
 
 
+def test_four_pose_packets_preserve_the_identified_ankle():
+    from pm01.headset import HISTORY
+
+    rng = np.random.default_rng(109)
+    full, compact = [], []
+    for frame, valid in enumerate([[True, False], [False, True], [True, True]] * 8):
+        pos = rng.normal(size=(5, 3))
+        rot = Rotation.random(5, random_state=rng).as_quat()
+        visible = [True, True, True, *valid]
+        full.append(dict(frame=frame, ankle_valid=valid, openxr_position=pos, openxr_xyzw=rot))
+        compact.append(
+            dict(frame=frame, ankle_valid=valid, openxr_position=pos[visible], openxr_xyzw=rot[visible])
+        )
+    opt = dict(ankles=True, offsets=HISTORY + 3)
+    a = buffered_packets(full, **opt)
+    b = buffered_packets(compact, allow_ankle_disconnect=True, **opt)
+    for x, y in zip(a, b, strict=True):
+        np.testing.assert_array_equal(x["tracker_features"], y["tracker_features"])
+    for invalid in (None, [True, True], [False, False], [0, 1]):
+        with pytest.raises(ValueError, match="identify the one tracked ankle"):
+            list(buffered_packets([{**compact[0], "ankle_valid": invalid}], allow_ankle_disconnect=True, **opt))
+
+
 def test_ankle_fallback_uses_only_missing_paired_orientations_and_head_and_hands():
     import torch
 
@@ -259,13 +282,13 @@ def test_ankle_fallback_uses_only_missing_paired_orientations_and_head_and_hands
     torch.testing.assert_close(model(x.flatten(1)), expected)
 
 
-def test_completed_ankles_fill_only_simultaneously_missing_samples(monkeypatch, tmp_path):
+def test_ankle_completion_preserves_measurements_outside_its_selected_scope(monkeypatch, tmp_path):
     import os
 
     import torch
 
     monkeypatch.setenv("PM01_WORK", os.environ.get("PM01_WORK", str(tmp_path)))
-    from pm01.ankle_completion import CompletedAnkles
+    from pm01.ankle_completion import CompletedAnkles, SingleAnkleCompletion
     from pm01.headset_reference import ReferenceFit
 
     parent = ReferenceFit(490)
@@ -291,6 +314,16 @@ def test_completed_ankles_fill_only_simultaneously_missing_samples(monkeypatch, 
     torch.testing.assert_close(result[0, 3:8, 31:37], estimate[:6].expand(5, -1))
     axes = result[0, 3:8, 37:].reshape(5, 2, 3, 2)
     torch.testing.assert_close(axes.mT @ axes, torch.eye(2).expand(5, 2, 2, 2))
+
+    solo = SingleAnkleCompletion(parent, state)
+    x[0, 8:, 34:37] = 0
+    x[0, 8:, 43:] = 0
+    out = solo.sensors(x.flatten(1)).reshape_as(x)
+    torch.testing.assert_close(out[0, :8], x[0, :8], atol=0, rtol=0)
+    torch.testing.assert_close(out[0, 8:, 31:34], x[0, 8:, 31:34], atol=0, rtol=0)
+    torch.testing.assert_close(out[0, 8:, 34:37], estimate[3:6].expand(2, -1))
+    torch.testing.assert_close(out[1, :, 31:34], estimate[:3].expand(10, -1))
+    torch.testing.assert_close(out[1, :, 43:], x[1, :, 43:], atol=0, rtol=0)
 
 
 def test_ankle_report_matches_both_feet_only_during_shared_outage(monkeypatch, tmp_path):

@@ -727,6 +727,20 @@ official EDU joint axes, named body poses, collisions, floors and joint limits.
 The reflected library for this comparison admitted 21 of 22 floor recordings
 and retained the 48 ordinary motion recordings.
 
+The reflected-data teacher completed 42/126 rises on the stationary training panel.
+The original floor teacher completed 66/126 and general SONIC completed 21/126.
+Of 72 validation starts, 36 began low with non-foot contact. All three policies
+recovered from 0/36 of those starts. On a separate kneeling validation panel the
+reflected teacher recovered in 3/72 trials, the original teacher in 8/72 and SONIC
+in 11/72. [Mirrored teacher SDK audit](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-mirrored-floor-sdk-430856)
+
+`pm01.floor_start_probe --reflect-left-knee` evaluates a separate inference experiment.
+It reflects the reference, observation history and motor output of the same policy
+when the early load on a low start is predominantly on the left knee. This reduced
+SONIC recoveries from 69 to 57 across 516 BONES training conditions and from 16
+to zero across 264 recorded floor conditions. Ordinary SONIC remains the default.
+[Paired rollouts and policy reflection checks](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-knee-reflection-430856)
+
 The optional `--sonic "$POLICY"` argument to `pm01.tracker_endpoint_fit` adds supervision from
 the frozen SONIC robot-reference encoder. It compares continuous and quantized codes for the
 true training pose and the short-buffer sensor prediction in the same robot frame. The saved
@@ -760,11 +774,36 @@ with the stationary hold, so the standard input remains the default.
 
 If both ankle trackers disconnect, add `--allow-ankle-disconnect` to `pm01.live` with
 five-point weights. The stream can then carry just the left hand, right hand and head,
-in that order, until five poses are available again. For a single missing ankle use
-five slots and the two validity flags. The simulator keeps its pose history across both
+in that order, until ankle poses are available again. To send four poses, append the
+remaining ankle and set `"ankle_valid": [true, false]` for the left ankle or
+`[false, true]` for the right. Five slots with the same flags are also supported.
+The simulator keeps its pose history across both
 transitions. In a 150-frame SDK replay with 70 three-pose frames and 60 frames after
 reconnection, the compact packets and explicit validity flags produced identical joint
 angles and root positions throughout.
+
+A second 150-frame SDK replay switched between five poses, the left ankle alone,
+the right ankle alone, and loss of both ankles before reconnection. The compact
+and five-slot inputs produced identical joint and base trajectories at 0, 20 and
+40 ms of simulated delay. The robot stayed upright at each delay.
+[Reconnection replay](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-asymmetric-ankle-reconnect-20261209)
+
+Use `pm01.tracker_support_panel --alternating-ankle-reconnect` to measure that
+outage sequence across motion recordings. On the seven-person validation group,
+the five-point estimator completed 42/72 with uninterrupted signals and 37/72 with
+outages. On the separate nine-person group the counts were 32/54 and 21/54.
+Across frames both runs reached during the interruption, ankle RMS error rose from
+6.51 to 7.14 cm in the first group and from 5.33 to 6.80 cm in the second.
+
+One candidate estimated a single missing ankle from head and hand history while
+preserving the measured ankle. Across 96 development conditions with the same
+outage sequence, it completed 71 runs against 74 with the existing tracker.
+Ankle RMS error increased from 5.60 to 6.20 cm across 5,719 matched frames with
+one ankle missing. The existing tracker remains the default. To reproduce the
+candidate, run `python -m pm01.ankle_completion --single-ankle-from "$FIT/tracker.pt"
+--output "$OUT/single-ankle"` with the fitted ankle predictor and evaluate its
+`tracker.pt` on the development panel.
+[Paired SDK tracking results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-single-ankle-physics-430856)
 
 The five-point model with 60 ms preview completed 42/72 and 32/54 conditions with all
 trackers on two groups of previously unseen people. With alternating 0.4-second
@@ -908,6 +947,24 @@ final two seconds of the stop stayed below 4 mm. Use `--no-steer-while-running`
 to reproduce the heading-restart comparison and `--no-single-support-run` to
 restore the earlier running entry.
 [Frequent commands and per-start stopping distances](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-running-stream-changes-20261203)
+
+For a 90° running turn followed by a stop, use the same course command with
+`--course pm01/config/running_quarter_turns.json --profiles continuous-turn`.
+Across four perturbed starts, two damping profiles and three delays, all 24
+completed the turn and stop. Across the last two seconds of the turn their
+velocity along the commanded direction was 2.02–2.23 m/s, with a signed heading
+error of −16.4° to −14.5°. Three nominal-damping, zero-delay trials missed
+2 m/s on the straight before the turn, so 21/24 met every segment criterion.
+The `min_half_second_speed_mps` field gives the slowest horizontal speed averaged
+over any 25 control ticks within a completed segment of at least that length.
+
+The default running entry now interpolates motor targets across each 20 ms tick
+at zero external delay under nominal damping as well. On 12 additional paired
+routes and starts, all 12 completed with either setting. Interpolation increased
+the number meeting every speed, heading and stop criterion from 7 to 10, retaining
+all seven previous passes. Use `--no-ramp-nominal-run` in `drive` to reproduce
+the earlier setting. The course evaluator exposes both settings as `continuous-turn`
+and `continuous-turn-nominal-ramp`. [Quarter-turn and nominal-damping measurements](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-quarter-turn-recovery-20261209)
 
 ### Discrete jumps with 40 ms command delay
 

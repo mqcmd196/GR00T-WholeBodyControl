@@ -299,7 +299,7 @@ class WalkingReference:
 
 
 class RunTargetRamp:
-    """Apply a causal target ramp at zero command delay during the SDK running gait."""
+    """Interpolate running targets within a control tick at zero external command delay."""
 
     def __init__(self, actor, planner, nominal_kd):
         self.actor = actor
@@ -353,10 +353,13 @@ def drive(a, lines):
     if steer is None:
         steer = running is not None
     use_ramp = ramp_requested or single_support
+    nominal_ramp = getattr(a, "ramp_nominal_run", None)
+    if nominal_ramp is None:
+        nominal_ramp = single_support and a.damping == "nominal" and a.delay_ms == 0
     sdk_zero = a.damping == "sdk" and a.delay_ms == 0
     if (running is None) != (calibration is None):
         raise ValueError("Supply both the running reference and its course calibration")
-    if (use_ramp or steer) and running is None:
+    if (use_ramp or steer or nominal_ramp) and running is None:
         raise ValueError("Running options require a running reference")
     if running is None:
         planner = WalkingReference(sdk, cfg, a.bank, a.frames)
@@ -400,7 +403,7 @@ def drive(a, lines):
 
     actor = load_actor(a.policy)
     ramp = None
-    if use_ramp and sdk_zero:
+    if (use_ramp and sdk_zero) or (nominal_ramp and a.damping == "nominal" and a.delay_ms == 0):
         ramp = RunTargetRamp(actor, planner, nominal_kd)
         actor = ramp
     r = simulate(
@@ -432,6 +435,10 @@ def drive(a, lines):
         )
         if segment["finished"]:
             measured = np.diff(xy, axis=0)[w].mean(0) * 50
+            if end - start >= 25:
+                # Consecutive half-second displacements include the middle of a heading change.
+                spans = xy[start + 25 : end + 1] - xy[start : end - 24]
+                segment["min_half_second_speed_mps"] = float(np.linalg.norm(spans, axis=1).min() / 0.5)
             delta = np.deg2rad(face)
             c, s = np.cos(delta), np.sin(delta)
             body = measured @ np.array([[c, -s], [s, c]])
@@ -457,7 +464,7 @@ def drive(a, lines):
             delay_ms=a.delay_ms,
             damping=a.damping,
             physical_seed=getattr(a, "seed", None),
-            **({"ramped_ticks": ramp.ramped_ticks if ramp else 0} if use_ramp else {}),
+            **({"ramped_ticks": ramp.ramped_ticks if ramp else 0} if use_ramp or nominal_ramp else {}),
             **({"single_support_entry": sdk_zero} if single_support else {}),
             **({"running_turns": planner.running_turns} if steer else {}),
         ),
@@ -489,6 +496,10 @@ if __name__ == "__main__":
         help="Keep the stride through running heading updates (default with a running reference)",
     )
     live.add_argument("--frames", type=int, required=True)
+    live.add_argument(
+        "--ramp-nominal-run", action=argparse.BooleanOptionalAction, default=None,
+        help="Interpolate running targets at nominal damping and zero delay (default for a running reference)",
+    )
     live.add_argument("--input", type=argparse.FileType("r"), default=sys.stdin)
     live.add_argument("--delay-ms", type=int, choices=(0, 20, 40), default=20)
     live.add_argument("--seed", type=int, help="Perturb the initial physical standing pose")

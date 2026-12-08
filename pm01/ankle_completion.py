@@ -54,6 +54,25 @@ class CompletedAnkles(nn.Module):
         return self.parent(self.sensors(x))
 
 
+class SingleAnkleCompletion(CompletedAnkles):
+    def sensors(self, x):
+        observed = x.reshape(-1, 10, 49)
+        missing = (observed[..., 37:].unflatten(-1, (2, 6)) == 0).all(-1)
+        single = missing.sum(-1) == 1
+        if not single.any():
+            return x
+        # The paired estimator predicts both ankles from the head and hands.
+        # Keep the actual contralateral measurement and all frames outside the single-foot outage.
+        masked = observed.clone()
+        masked[..., 31:].masked_fill_(single[..., None], 0)
+        predicted = super().sensors(masked.flatten(1)).reshape_as(observed)
+        sides = missing & single[..., None]
+        replace = torch.cat((sides.repeat_interleave(3, -1), sides.repeat_interleave(6, -1)), -1)
+        output = observed.clone()
+        output[..., 31:] = torch.where(replace, predicted[..., 31:], observed[..., 31:])
+        return output.flatten(1)
+
+
 @torch.inference_mode()
 def fit(a):
     from pm01.headset_reference import load
@@ -146,6 +165,24 @@ def fit(a):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("cache", "pairs", "parent", "output"):
-        parser.add_argument("--" + name, type=Path, required=True)
-    fit(parser.parse_args())
+    parser.add_argument("--output", type=Path, required=True)
+    for name in ("cache", "pairs", "parent"):
+        parser.add_argument("--" + name, type=Path)
+    parser.add_argument(
+        "--single-ankle-from", type=Path, help="Reuse a fitted ankle predictor on single-foot outages"
+    )
+    args = parser.parse_args()
+    training = (args.cache, args.pairs, args.parent)
+    if args.single_ankle_from:
+        if any(training):
+            parser.error("Choose an existing fit or supply training inputs")
+        state = torch.load(args.single_ankle_from, weights_only=True, map_location="cpu")
+        if state["format"] != "pm01-inferred-ankles-v1":
+            parser.error("Expected an existing fitted ankle completion model")
+        args.output.mkdir(parents=True, exist_ok=False)
+        torch.save({**state, "format": "pm01-single-ankle-fill-v1"}, args.output / "tracker.pt")
+        write(args.output / "source.json", dict(sha256=digest(args.single_ankle_from)))
+    else:
+        if not all(training):
+            parser.error("Fitting requires --cache, --pairs and --parent")
+        fit(args)

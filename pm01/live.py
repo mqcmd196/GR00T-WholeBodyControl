@@ -276,7 +276,7 @@ def main():
     p.add_argument(
         "--allow-ankle-disconnect",
         action="store_true",
-        help="Accept three-pose packets during loss of both ankle trackers in a five-point stream",
+        help="Accept compact packets on ankle disconnect; ankle_valid identifies a single tracked ankle",
     )
     p.add_argument(
         "--three-point-fallback",
