@@ -1547,3 +1547,27 @@ trials. A geometrically close shoulder, for example, can put its weight on
 the elbow. Nine additional recordings qualified. The two runs start with the
 same teacher and optimizer and use the same number of updates. Counts by
 body region can overlap when more than one region carries the robot's weight.
+
+The same teacher can also receive an explicit stand-up command. The following
+SDK probe selects a previously successful rise using the simulated robot's
+initial joint angles, pelvic tilt and height. It preserves the physical start
+and aligns the selected trajectory with the robot's heading and position.
+Use the trained checkpoint that produced the training SDK report. The SDK
+report and the motion panel must cover the original training recordings.
+
+```bash
+python -m pm01.lying_pose_command --teacher "$EVALUATED_TEACHER_CKPT" \
+  --panel "$LYING_REFERENCES/motions.json" \
+  --training-panel "$NEW_TEACHER_RUN/lying-training-panel.json" \
+  --training-report "$TEACHER_TRAIN_SDK" --seeds 0 942031 \
+  --output "$RISE_COMMAND_RESULT"
+```
+
+Three training references met the requirement of a loaded rise and a two-second
+stand at both starting states, both damping settings and all three delays.
+When the teacher chose among these references, it held for two seconds on
+8 of 252 starts from unused training recordings. All eight used elbow support
+on one prone recording, with three successes at 0 ms, three at 20 ms and two
+at 40 ms. Following each recording's original reference gave zero holds.
+Broader development evaluation requires gains on two different recordings.
+[Matched stand-up command trials](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-lying-command-505398)
