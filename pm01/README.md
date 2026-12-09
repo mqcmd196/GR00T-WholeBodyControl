@@ -1386,6 +1386,19 @@ The recordings, sampling probabilities and episode lengths are preserved.
 The training logs contain actual action frame counts and effective loss
 shares. [Running-retention student training](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-knee-run-replay-20261209)
 
+With the same 92 training references, balancing the loss assigned 60% to
+ordinary motions, 25% to knee rises and 15% to running. At 100, 200, 400 and
+600 updates, the student rose and held for two seconds in 18, 23, 30 and 35
+of 72 knee trials. At the same checkpoints the original loss gave 16, 26, 37
+and 33. At 600 updates the balanced student finished 449/612 ordinary
+conditions and passed all six straight runs plus 24 starts on the same
+stride. Five-point tracking finished 72/96 and simulated PICO finished
+69/90, compared with 77/96 and 79/90 for the ordinary controller. The
+turn, slow, stop and restart sequence passed 4/6, compared with 6/6 for the
+ordinary controller. The ordinary SIM controller handles those commands.
+The separate knee-rise command uses the original 400-update student.
+[Matched SDK evaluations](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-knee-loss-balance-review-503232)
+
 On a validation panel, add `--export-command "$KNEE_COMMAND"` to the paired
 `pm01.floor_stand_handoff` command to package the two measured SONIC weights
 and the SDK results. Use `--controllers sonic student_handoff` and frame zero.
@@ -1436,3 +1449,26 @@ accepts `--specialist-panel "$TRAIN_FLOOR_PANEL"`. It verifies each SDK
 reference against the teacher's training library, labels these recordings with
 the direct teacher, and labels the other recordings with the ordinary SONIC.
 The original sampling probabilities are preserved.
+
+A scan of 6,035 training clips at 50 Hz found 24 candidate floor-to-standing
+windows in three original recordings. In SDK trials with measured elbow
+support, the direct teacher rose and held for two seconds in 26/126 cases
+across two recordings. It recovered in 0/23 cases with measured hip or torso
+support. Overlapping windows from one recording count as one source when
+assessing transfer. [Training-source and contact measurements](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-floor-upper-support-census-20261209)
+
+To reproduce the geometry screen and measure physical support in the official
+SDK simulator with the same two initial states, run
+
+```bash
+python -m pm01.floor_contact_inventory --library "$TRAIN_LIBRARY" \
+  --manifest "$MOTION_MANIFEST" --floor-library "$FLOOR_TRAIN_LIBRARY" \
+  --floor-manifest "$FLOOR_MANIFEST" --output "$CONTACT_WINDOWS"
+python -m pm01.floor_stand_handoff --plan "$CONTACT_WINDOWS/motions.json" \
+  --sonic "$COMMON_SONIC" --teacher "$FLOOR_TEACHER" --controllers sonic teacher \
+  --split train --seeds 0 938035 --output "$CONTACT_WINDOWS/sdk.json"
+```
+
+The panel records the source recording and frame range for every window.
+The SDK output includes the initial contact loads and the two-second standing
+hold for every controller, damping, delay and starting state.

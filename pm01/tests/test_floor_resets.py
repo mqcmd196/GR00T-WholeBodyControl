@@ -5,6 +5,30 @@ import pytest
 import torch
 
 
+def test_contact_inventory_excludes_held_sources_and_conflicting_clip_keys(tmp_path, monkeypatch):
+    import joblib
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01.floor_contact_inventory import training_motions
+    from pm01.paths import write
+
+    args = SimpleNamespace(library=tmp_path / "train.pkl", manifest=tmp_path / "manifest.json",
+                           floor_library=tmp_path / "supplement.pkl", floor_manifest=tmp_path / "floor.json")
+    train = dict(key="rise", split="train", source="first.bvh", subject="one", sha256="1")
+    validation = dict(key="held", split="validation", source="second.bvh", subject="two", sha256="2")
+    write(args.manifest, dict(clips=[train, validation]))
+    joblib.dump({"rise": {}}, args.library)
+    joblib.dump({"rise": {}, "late_rise": {}}, args.floor_library)
+    extra = dict(key="late_rise", group="recording", split="train", source="first.bvh")
+    write(args.floor_manifest, dict(clips=[extra]))
+    assert [(r["key"], r["subject"]) for r, _ in training_motions(args)] == [("rise", "one"), ("late_rise", "one")]
+    write(args.floor_manifest, dict(clips=[{**extra, "source": "second.bvh"}]))
+    with pytest.raises(ValueError, match="held-out"):
+        list(training_motions(args))
+    write(args.floor_manifest, dict(clips=[{**extra, "key": "rise", "source": "third.bvh"}]))
+    with pytest.raises(ValueError, match="Conflicting source"):
+        list(training_motions(args))
+
+
 def test_knee_policy_uses_first_measured_support_and_resets_each_rollout(monkeypatch, tmp_path):
     monkeypatch.setenv("PM01_WORK", str(tmp_path))
     from pm01 import floor_policy_reflection as module

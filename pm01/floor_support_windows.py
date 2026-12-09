@@ -12,17 +12,24 @@ from pm01.multimotion_audit import MotionAudit
 from pm01.paths import CONFIG, digest, read, write
 
 
-def lowest_start(motion):
+def sustained_standing_onsets(motion):
+    """Yield starts of upright intervals lasting at least half a second."""
     if motion["fps"] != 50:
         raise ValueError("Expected a 50 Hz training recording")
     height = motion["root_trans_offset"][:, 2]
     if len(height) < 26:
-        return None
+        return
     quat = motion["root_rot"]
     upright = (height > 0.65) & (1 - 2 * (quat[:, 1] ** 2 + quat[:, 2] ** 2) > 0.85)
     for stand in np.flatnonzero(upright & ~np.r_[False, upright[:-1]]):
         if stand == 0 or stand + 25 > len(height) or not upright[stand : stand + 25].all():
             continue
+        yield int(stand)
+
+
+def lowest_start(motion):
+    height = motion["root_trans_offset"][:, 2]
+    for stand in sustained_standing_onsets(motion):
         lo = max(0, int(stand) - 150)
         start = lo + int(np.argmin(height[lo:stand]))
         if height[start] < 0.45:
