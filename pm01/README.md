@@ -1596,3 +1596,20 @@ python -m pm01.floor_attitude_review --plan "$FLOOR_PANEL" --teacher "$TEACHER_C
 For the simulation floor-recovery teacher, `python -m pm01.prepare_pelvis_teacher --parent <bilateral-teacher-work> --output <new-work>` prepares a matched trial with two extra inputs, the measured pelvis height above the flat ground (m) and its world vertical velocity (m/s). It starts from the parent's local initial checkpoint, preserves the other weights and Adam moments, and initializes the two input columns and their moments to zero. The training callback verifies height against PhysX and records both input weight norms. The serial SDK obtains these quantities from the floating base during simulation. This experimental direct teacher needs separate unassisted validation before it can supply targets to SONIC.
 
 For a matched simulation curriculum, run `python -m pm01.prepare_floor_assistance --parent <measured-pelvis-work> --output <new-work>`. On the named floor training motions, a virtual support applies an upward force capped at 40% of body weight and a horizontal-axis torque capped at body weight × 0.12 m while requested and actual pelvis heights are both below 0.45 m. It fades after update 600 and reaches zero at update 1200. The callback records the physical substeps, affected control frames, peak loads and the simulated wrench readback. SDK model selection uses ordinary, unassisted physics for every checkpoint. The separate `pm01.floor_assistance_probe` command compares physically assisted and unassisted starts on original training intervals.
+
+The unassisted SDK audit of the fading-support teacher found 47 two-second holds in 684 training conditions at update 2400. All 47 started with elbow load and came from three original recordings. The held-out BONES starts (108 conditions) and the older floor panel (72 conditions) produced zero rises at each of four checkpoints. The teacher was excluded from distillation. [Per-checkpoint and recording audit](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-fade-paired-513153)
+
+To broaden the training poses, the following commands retarget the original BONES crawl-to-stand, push-up finish and burpee takes from training people. They check the ground load on the official SDK robot at rest. Set `PM01_WORK` to the existing assets workspace, `FADE` to the parent fading-support trial, and `SONIC` to the common controller. Use a fresh output directory for each generated trial.
+
+```bash
+python -m pm01.lying_recovery_references --profile floor-exercise-train \
+  --inventory "$INVENTORY" --bones "$BONES" --output "$EXERCISES/geometry"
+python -m pm01.floor_stand_handoff --plan "$EXERCISES/geometry/motions.json" --split train \
+  --seeds 0 942031 --sonic "$SONIC" --teacher "$FADE/teacher/initial.pt" \
+  --controllers teacher sonic --output "$EXERCISES/initial-sdk.json"
+python -m pm01.prepare_floor_exercises --parent "$FADE" --ordinary "$SONIC" \
+  --inventory "$INVENTORY" --panel "$EXERCISES/geometry/motions.json" \
+  --measurements "$EXERCISES/initial-sdk.json" --output "$NEW_TEACHER_RUN"
+```
+
+One interval per new recording can enter the training set. For a given start, the same target region must bear at least 10% of body weight under both controllers. At least half of the paired trials must qualify, covering both initial states. The resulting exercises receive one eighth of training draws, balanced by person and recording. The original lying windows receive one eighth and the rest of the sampling distribution retains its original weights.

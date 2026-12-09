@@ -105,3 +105,31 @@ def test_regional_hold_comparison_uses_both_panels_and_matched_control(tmp_path,
     assert not improved_floor_panels(new, initial, new)
     assert not improved_floor_panels(new, initial, dict(bones=row(0, []), lafan=row(1, [20])))
     assert not improved_floor_panels(dict(bones=row(3, [0]), lafan=row(0, [])), initial, initial)
+
+
+def test_floor_exercise_sources_stay_in_training_and_require_paired_regional_load(tmp_path, monkeypatch):
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01.lying_recovery_references import select
+    from pm01.prepare_floor_exercises import choose_recordings
+
+    base = dict(actor="A1", split="train", take="crawl_idle_to_idle_001", mirrored=False,
+                locally_available=True, key="training", source="g1/training.csv")
+    catalog = [base, {**base, "actor": "A2", "key": "held", "split": "validation"},
+               {**base, "key": "wrong_direction", "take": "idle_to_crawl_idle_001"},
+               {**base, "key": "reflected", "mirrored": True}]
+    assert select(catalog, "floor-exercise-train") == [base]
+    assert select(catalog) == []
+    rows = [dict(key="early", source=base["source"], frames=[4, 90], target_support="chest"),
+            dict(key="late", source=base["source"], frames=[10, 90], target_support="chest")]
+    cases = [dict(clip=r["key"], seed=s, damping=damp, delay_ms=dl, controller=actor, start_frame=0,
+                  switch_tick=None, floor_start=True, early_peak_nonfoot_weight_fraction=.25,
+                  early_peak_nonfoot_load_n={"LINK_TORSO_YAW": 100.})
+             for r in rows for s in (0, 1) for damp in ("sdk", "nominal") for dl in (0, 20, 40)
+             for actor in ("sonic", "teacher")]
+    assert [r["key"] for r in choose_recordings(rows, cases, [0, 1])] == ["early"]
+    for case in cases:
+        if case["controller"] == "teacher" and case["seed"] == 0:
+            case["early_peak_nonfoot_load_n"] = {"LINK_TORSO_YAW": 10., "LINK_KNEE_PITCH_L": 90.}
+    assert choose_recordings(rows, cases, [0, 1]) == []
+    with pytest.raises(ValueError, match="Missing matched starts"):
+        choose_recordings(rows, cases[1:], [0, 1])

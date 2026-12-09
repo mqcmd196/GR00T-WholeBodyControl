@@ -25,7 +25,9 @@ def converter():
     return Retargeter()
 
 
-def select(inventory):
+def select(inventory, profile="lying"):
+    if profile not in ("lying", "floor-exercise-train"):
+        raise ValueError(f"Unknown recording profile {profile}")
     people = {}
     rows = []
     seen = set()
@@ -35,7 +37,11 @@ def select(inventory):
             raise ValueError(f"Subject {subject} appears in multiple splits")
         if r["split"] not in ("train", "validation") or r["mirrored"] or not r["locally_available"]:
             continue
-        if "stand_up_lying" not in r["take"].lower():
+        take = r["take"].lower()
+        if profile == "floor-exercise-train":
+            if r["split"] != "train" or not take.startswith(("crawl_idle_to_idle_", "push_up_stop_", "burpee_")):
+                continue
+        elif "stand_up_lying" not in take:
             continue
         path = Path(r["source"])
         if path.is_absolute() or ".." in path.parts or Path(r["key"]).name != r["key"] or r["key"] in seen:
@@ -85,10 +91,10 @@ def convert_one(task):
     return row["key"], report, panel
 
 
-def prepare(inventory, bones, output, workers, supports):
+def prepare(inventory, bones, output, workers, supports, profile="lying"):
     if output.exists():
         raise FileExistsError(output)
-    rows = select(read(inventory))
+    rows = select(read(inventory), profile)
     if workers < 1 or not any(r["split"] == "train" for r in rows):
         raise ValueError("Expected training recordings and at least one worker")
     output = output.resolve()
@@ -103,10 +109,12 @@ def prepare(inventory, bones, output, workers, supports):
                 reports[key] = report
                 panel.extend(windows)
         write(stage / "geometry.json", reports)
-        write(stage / "motions.json", dict(motions=panel, inventory_sha256=digest(inventory),
-                                          recordings=dict(Counter(r["split"] for r in rows)),
-                                          supports=list(supports), geometry_sha256=digest(stage / "geometry.json"),
-                                          independent_test_used=False))
+        manifest = dict(motions=panel, inventory_sha256=digest(inventory),
+                        recordings=dict(Counter(r["split"] for r in rows)), supports=list(supports))
+        if profile != "lying":
+            manifest["profile"] = profile
+        manifest.update(geometry_sha256=digest(stage / "geometry.json"), independent_test_used=False)
+        write(stage / "motions.json", manifest)
         stage.rename(output)
 
 
@@ -115,7 +123,8 @@ if __name__ == "__main__":
     for name in ("inventory", "bones", "output"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--profile", choices=("lying", "floor-exercise-train"), default="lying")
     groups = ("elbow", "hip_or_torso", "shoulder", "chest")
     p.add_argument("--supports", nargs="+", choices=groups, default=groups)
     a = p.parse_args()
-    prepare(a.inventory, a.bones, a.output, a.workers, a.supports)
+    prepare(a.inventory, a.bones, a.output, a.workers, a.supports, a.profile)
