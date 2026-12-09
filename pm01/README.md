@@ -1514,3 +1514,18 @@ window. The training retains the earlier 70 references and the teacher’s
 Adam and scheduler state. At baseline the teacher recovered in 0/512
 training and 0/92 validation trials with measured upper-body support.
 These counts merge repeated evaluations of the same source frame interval.
+
+The first physical failure on those loaded starts occurred a median of
+0.35 s into the training recordings and 0.22 s into the held-out person's
+recordings. At failure the pelvis and its reference were both below
+0.45 m in all 604 trials. On the held-out person, 67 of 92 trials first
+exceeded the foot-position limit and 25 first exceeded the pelvis-orientation
+limit. The teacher had already lost tracking before the standing phase.
+[SDK trials and reference hashes](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-bones-lying-support-20261209)
+
+Ramping reference playback from rest to full speed over one second on the
+15 selected training windows gave the teacher zero standing holds from 158
+upper-body-loaded starts. Across all 180 matched trials it reached an average
+of 10.85 fewer original recording frames before termination. The new teacher
+run uses the original playback timing.
+[Paired timing comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-lying-timing-20261209)
