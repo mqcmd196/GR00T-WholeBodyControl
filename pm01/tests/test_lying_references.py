@@ -41,3 +41,19 @@ def test_matching_support_requires_both_controllers_in_the_same_start(tmp_path, 
     report["cases"] = cases[:-1]
     with pytest.raises(ValueError, match="complete paired trials"):
         matching_support(panel, report, inv, teacher, ordinary)
+
+
+def test_four_windows_from_one_floor_take_keep_distinct_cases(tmp_path, monkeypatch):
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01.lying_recovery_review import compare
+
+    clips = [f"fallAndGetUp1_subject4_floor50_{i}" for i in (600, 1905, 2220, 4035)]
+    panel = dict(motions=[dict(key=k) for k in clips])
+    cases = [dict(clip=k, controller="teacher", seed=0, delay_ms=20, damping="sdk", start_frame=0,
+                  floor_start=True, early_peak_nonfoot_weight_fraction=0.4, early_peak_nonfoot_load_n={"LINK_BASE": 100},
+                  source_recovered=True, strict_hold=True, hold_ticks=100, upright_feet_only_ticks=100,
+                  max_drift_m=0.02, survival_s=4.0) for k in clips]
+    report = dict(cases=cases)
+    result = compare(report, panel, "teacher", report, "teacher")
+    assert result["conditions"] == result["upper_body_holds"] == 4
+    assert result["successful_sources"] == ["fallAndGetUp1_subject4.bvh"]

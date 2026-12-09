@@ -12,7 +12,10 @@ def by_start(report, panel, controller):
         if r["controller"] != controller:
             continue
         m = rows[r["clip"]]
-        source = m.get("source") or m["key"]
+        source = m.get("source")
+        if not source:
+            take, separator, frame = m["key"].rpartition("_floor50_")
+            source = take + ".bvh" if separator and frame.isdigit() else m["key"]
         span = tuple(m.get("frames", ()))
         key = (source, span if span else m["key"], r["start_frame"], r["damping"], r["delay_ms"], r["seed"])
         loads = r["early_peak_nonfoot_load_n"]
