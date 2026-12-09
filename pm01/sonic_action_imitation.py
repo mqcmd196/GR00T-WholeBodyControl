@@ -15,6 +15,7 @@ def train_rollout(
     teacher_probability,
     steps=24,
     minibatch_size=2048,
+    pack_tokenizer=None,
 ):
     """Keep the controller fixed for each episode, and label every training state."""
     if not 0 <= teacher_probability <= 1 or steps < 1 or minibatch_size < 1:
@@ -28,7 +29,11 @@ def train_rollout(
     teacher_decisions = 0
     with torch.no_grad():
         for _ in range(steps):
-            state = {key: obs[key].detach().clone().unsqueeze(1) for key in states}
+            token = obs["tokenizer"] if pack_tokenizer is None else pack_tokenizer(obs["tokenizer"])
+            state = {
+                "actor_obs": obs["actor_obs"].detach().clone().unsqueeze(1),
+                "tokenizer": token.detach().clone().unsqueeze(1),
+            }
             target = teacher(state).squeeze(1)
             prediction = student(state).squeeze(1)
             if target.shape != prediction.shape or target.shape != (len(teacher_envs), 24):
@@ -41,7 +46,7 @@ def train_rollout(
                 states[key].append(value)
             targets.append(target)
             raw_obs, _, terminated, truncated, _ = env.env.step(actions)
-            obs = env.process_raw_obs(raw_obs, True)
+            obs = env.process_raw_obs(raw_obs, pack_tokenizer is None)
             done = terminated | truncated
             sampled = torch.rand(done.shape, device=done.device) < teacher_probability
             teacher_envs = torch.where(done, sampled, teacher_envs)

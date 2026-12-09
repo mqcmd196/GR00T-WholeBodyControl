@@ -2,17 +2,31 @@
 
 from omegaconf import OmegaConf
 import torch
+
 from gear_sonic.trl.modules.actor_critic_modules import Actor
-from pm01.paths import CONFIG, ASSETS
+from pm01.paths import ASSETS, CONFIG
+
+REFERENCE_TERMS = {
+    "encoder_index": (1,),
+    "command_multi_future_nonflat": (10, 48),
+    "motion_anchor_ori_b_mf_nonflat": (10, 6),
+    "command_multi_future_root_transforms_nonflat": (10, 9),
+}
+
+
+def pack_reference_tokenizer(terms):
+    """Pack named Isaac terms in the order used by the SDK robot-reference policies."""
+    pieces = []
+    for name, shape in REFERENCE_TERMS.items():
+        value = terms[name]
+        if tuple(value.shape[1:]) != shape:
+            raise ValueError(f"Unexpected {name} shape {tuple(value.shape[1:])}, expected {shape}")
+        pieces.append(value.flatten(1))
+    return torch.cat(pieces, dim=-1)
 
 
 def settings():
-    dims = dict(
-        encoder_index=[1],
-        command_multi_future_nonflat=[10, 48],
-        motion_anchor_ori_b_mf_nonflat=[10, 6],
-        command_multi_future_root_transforms_nonflat=[10, 9],
-    )
+    dims = REFERENCE_TERMS
     return OmegaConf.create(
         dict(
             obs=dict(
@@ -42,8 +56,9 @@ def project(student, interface):
     g1_cfg = read(CONFIG / "g1_drive.json")
     if digest(REPO / "gear_sonic/envs/manager_env/robots/g1.py") != g1_cfg["source_sha256"]:
         raise ValueError("Update the G1 projection constants for this robot revision")
-    from pm01.transfer_projection import make_maps, pattern_values
     import numpy as np
+
+    from pm01.transfer_projection import make_maps, pattern_values
 
     g1 = G1_ISAACLab_ORDER
     maps = make_maps(

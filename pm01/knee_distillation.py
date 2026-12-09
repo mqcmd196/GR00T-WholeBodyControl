@@ -140,6 +140,7 @@ def train(work):
     from pm01.distill import create_imitation_env
     from pm01.learning import save
     from pm01.modalities import load_actor
+    from pm01.models import pack_reference_tokenizer
     from pm01.sonic_action_imitation import train_rollout
     from pm01.stationary_floor_sampling import StationaryFloorStarts
     from pm01.walk_sampling import install_counts
@@ -172,9 +173,9 @@ def train(work):
     parent = torch.load(work / "inputs/sonic.pt", map_location="cpu", weights_only=True, mmap=True)
     # Preserve the calibrated arm correction and the ordinary inference checkpoint format.
     raw = student.actor if "arm_tracking" in parent else student
-    obs = env.reset()
+    obs = env.reset(flatten_dict_obs=False)
     nenv = env.env.num_envs
-    if obs["tokenizer"].shape != (nenv, 631) or obs["actor_obs"].shape != (nenv, 780):
+    if pack_reference_tokenizer(obs["tokenizer"]).shape != (nenv, 631) or obs["actor_obs"].shape != (nenv, 780):
         raise ValueError("Unexpected Isaac SONIC observations")
     teacher_envs = torch.ones(nenv, device=device, dtype=torch.bool)
     hashes = {}
@@ -189,7 +190,14 @@ def train(work):
         for step in range(1, STEPS[-1] + 1):
             prob = 0.9 * max(0.0, 1 - (step - 1) / (0.8 * STEPS[-1]))
             obs, teacher_envs, metrics = train_rollout(
-                env, labels, student, opt, obs, teacher_envs, teacher_probability=prob
+                env,
+                labels,
+                student,
+                opt,
+                obs,
+                teacher_envs,
+                teacher_probability=prob,
+                pack_tokenizer=pack_reference_tokenizer,
             )
             run.log(dict(update=step, **metrics))
             if step == 1 or step in STEPS:

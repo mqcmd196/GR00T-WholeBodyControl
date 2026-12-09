@@ -1277,7 +1277,9 @@ To transfer the teacher's knee rises, supply the selected teacher update and the
 common robot-reference SONIC. On the added knee clips the specialist supplies
 action labels. On every other training clip the frozen common controller
 supplies the labels. The student receives its ordinary robot reference and body
-history. Its last two decoder layers learn, and its calibrated arm correction
+history. At reset and after each Isaac step, the runner packs the encoder index,
+future joints, anchor rotations and root transforms by name into the same 631
+values used by the SDK. Its last two decoder layers learn, and its calibrated arm correction
 is included in the saved controller.
 
 ```bash
