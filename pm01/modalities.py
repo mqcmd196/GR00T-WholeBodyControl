@@ -159,7 +159,7 @@ class ModeController(nn.Module):
         ).reshape(-1, 24)
 
 
-def load_actor(path, *, student=True):
+def load_actor(path, *, student=True, env_config=None):
     from pm01.models import build
 
     state = torch.load(Path(path), map_location="cpu", weights_only=True, mmap=True)
@@ -167,7 +167,7 @@ def load_actor(path, *, student=True):
     version = weights.get("actor_module.pelvis_state_version")
     if version is not None and version.item() != 1:
         raise ValueError("Unrecognized direct teacher pelvis features")
-    actor = build(student, measured_pelvis=version is not None)
+    actor = build(student, env_config, measured_pelvis=version is not None)
     actor.load_state_dict(weights, strict=True)
     if "arm_tracking" in state:
         if not student:

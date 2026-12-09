@@ -150,10 +150,9 @@ def train(
     arm_tracking = {}
     actor.std.requires_grad_(False)
     if stage == "distill":
-        teacher = build(False)
-        teacher.load_state_dict(
-            torch.load(WORK / "teacher/last.pt", map_location="cpu", weights_only=True)["policy"]
-        )
+        from pm01.modalities import load_actor
+
+        teacher = load_actor(WORK / "teacher/last.pt", student=False)
         teacher.requires_grad_(False).eval()
         project(actor, settings().algo.config.actor.backbone)
     elif warmstart:

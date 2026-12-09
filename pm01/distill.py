@@ -39,6 +39,7 @@ def train(teacher_checkpoint=None):
     import wandb
     from omegaconf import OmegaConf
     from pm01.paths import WORK, write
+    from pm01.modalities import load_actor
     from pm01.models import build, project
     from pm01.learning import save
     from pm01.sonic_action_imitation import train_rollout
@@ -49,10 +50,7 @@ def train(teacher_checkpoint=None):
     torch.manual_seed(cfg.seed)
     env = create_imitation_env(cfg)
     env_cfg = env.config
-    teacher = build(False, env_cfg)
-    teacher.load_state_dict(
-        torch.load(teacher_checkpoint or WORK / "teacher/last.pt", weights_only=True, map_location="cpu")["policy"]
-    )
+    teacher = load_actor(teacher_checkpoint or WORK / "teacher/last.pt", student=False, env_config=env_cfg)
     teacher = teacher.requires_grad_(False).to("cuda").eval()
     student = build(True, env_cfg)
     project(student, cfg.algo.config.actor.backbone)
@@ -86,7 +84,8 @@ def train(teacher_checkpoint=None):
         for step in range(offset + 1, limit + 1):
             probability = 0.95 * max(0.0, 1 - (step - 1) / max(1, int(0.8 * limit)))
             obs, teacher_envs, metrics = train_rollout(
-                env, teacher, student, optimizer, obs, teacher_envs, teacher_probability=probability
+                env, teacher, student, optimizer, obs, teacher_envs, teacher_probability=probability,
+                teacher_pelvis=teacher.actor_module.measured_pelvis,
             )
             run.log(dict(update=step, **metrics))
             if step % int(os.environ["PM01_SAVE_EVERY"]) == 0 or step == limit:

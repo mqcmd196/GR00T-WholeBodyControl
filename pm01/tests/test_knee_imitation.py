@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import pytest
 import torch
 from torch import nn
 
@@ -22,7 +23,8 @@ def test_knee_labels_follow_motion_reassignments_and_count_every_frame(monkeypat
     assert model.frames.tolist() == [3, 3, 2]
 
 
-def test_distillation_packs_named_isaac_terms_at_reset_and_after_each_step(monkeypatch, tmp_path):
+@pytest.mark.parametrize("measured", [False, True])
+def test_distillation_packs_named_isaac_terms_at_reset_and_after_each_step(monkeypatch, tmp_path, measured):
     monkeypatch.setenv("PM01_WORK", str(tmp_path))
     from pm01.models import pack_reference_tokenizer
     from pm01.sonic_action_imitation import train_rollout
@@ -48,10 +50,15 @@ def test_distillation_packs_named_isaac_terms_at_reset_and_after_each_step(monke
         def __init__(self):
             self.env = self
             self.tick = 0
+            class Scene(dict):
+                env_origins = torch.zeros(2, 3)
+            self.robot = SimpleNamespace(root_link_pos_w=torch.zeros(2, 3), root_link_lin_vel_w=torch.ones(2, 3))
+            self.scene = Scene(robot=SimpleNamespace(data=self.robot))
 
         def step(self, action):
             assert action.shape == (2, 24)
             self.tick += 1
+            self.robot.root_link_pos_w[:, 2] = self.tick
             done = torch.zeros(2, dtype=torch.bool)
             return observation(self.tick), None, done, done, {}
 
@@ -68,6 +75,12 @@ def test_distillation_packs_named_isaac_terms_at_reset_and_after_each_step(monke
 
         def forward(self, state):
             token = state["tokenizer"].squeeze(1)
+            if measured and self is teacher:
+                pelvis = state["measured_pelvis_vertical"]
+                torch.testing.assert_close(pelvis[:, 0, 0], token[:, 0])
+                torch.testing.assert_close(pelvis[:, 0, 1], torch.ones(len(token)))
+            else:
+                assert "measured_pelvis_vertical" not in state
             # The timestep rides in the first scalar of each example.
             torch.testing.assert_close(token - token[:, :1], inputs[0].expand_as(token))
             return self.bias.expand(len(token), 1, 24)
@@ -82,6 +95,7 @@ def test_distillation_packs_named_isaac_terms_at_reset_and_after_each_step(monke
         observation(0),
         torch.ones(2, dtype=torch.bool),
         teacher_probability=0.5,
+        teacher_pelvis=measured,
         steps=3,
         pack_tokenizer=pack_reference_tokenizer,
     )
