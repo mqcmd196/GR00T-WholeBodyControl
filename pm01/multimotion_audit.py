@@ -14,8 +14,8 @@ from pm01.paths import ASSETS
 
 
 class MotionAudit:
-    def __init__(self):
-        xml = ET.parse(ASSETS / "pm01_edu.xml")
+    def __init__(self, assets=ASSETS):
+        xml = ET.parse(assets / "pm01_edu.xml")
         ET.SubElement(
             xml.getroot().find("worldbody"),
             "geom",
@@ -40,7 +40,7 @@ class MotionAudit:
             next(g for g in self.vertices if m.geom_bodyid[g] == m.body("LINK_ANKLE_ROLL_" + s).id)
             for s in ("L", "R")
         ]
-        u = ET.parse(ASSETS / "pm01_edu.urdf").getroot()
+        u = ET.parse(assets / "pm01_edu.urdf").getroot()
         limits = {
             j.get("name"): float(j.find("limit").get("velocity"))
             for j in u.findall("joint")

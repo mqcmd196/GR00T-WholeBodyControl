@@ -80,7 +80,15 @@ def matching_support(panel, report, inventory, teacher, ordinary, *, expand_reco
     return sorted(chosen, key=lambda r: r["key"])
 
 
-def prepare(args, *, expand_recordings=False):
+def configure_support_contacts(cfg):
+    term = cfg.manager_env.rewards.undesired_contacts
+    if term.func != "gear_sonic.envs.manager_env.mdp:undesired_contacts" or term.weight >= 0:
+        raise ValueError("Expected the standard undesired contact cost")
+    term.func = "pm01.floor_support_cost:reference_support_contacts"
+    cfg.callbacks.checkpoint._target_ = "pm01.retained_ppo.FloorSupportCallback"
+
+
+def prepare(args, *, expand_recordings=False, match_support_contacts=False):
     target = args.output.resolve()
     if target.exists():
         raise FileExistsError(target)
@@ -152,6 +160,12 @@ def prepare(args, *, expand_recordings=False):
         write(out / "contact.json", contact)
         write(out / "daily.json", daily)
         write(out / "lying-training-panel.json", dict(motions=new))
+        if match_support_contacts:
+            from pm01.prepare_floor_support_points import prepare as prepare_points
+
+            configure_support_contacts(cfg)
+            prepare_points(out / "lying-training-panel.json", out / "floor-support.npz",
+                           assets=(out / "assets").resolve())
         OmegaConf.save(cfg, out / "teacher/train.yaml")
         torch.save({**ck, "updates": 0}, out / "teacher/initial.pt")
         copyfile(out / "teacher/initial.pt", out / "teacher/last.pt")
@@ -160,6 +174,7 @@ def prepare(args, *, expand_recordings=False):
                                          training_panel=digest(args.panel), training_measurements=digest(args.measurements),
                                          training_sources=len(counts), training_people=len(people),
                                          extra_windows=len(new), new_sampling_mass=0.25, updates=args.updates,
+                                         match_support_contacts=match_support_contacts,
                                          expanded_recordings=sum("paired_regions" in r for r in new)))
         out.rename(target)
 
@@ -172,5 +187,7 @@ if __name__ == "__main__":
     p.add_argument("--expand-recordings", action="store_true",
                    help="Add one measured window per previously unrepresented recording when both "
                         "controllers load a common upper-body region in at least half of matched trials")
+    p.add_argument("--match-support-contacts", action="store_true",
+                   help="Account for loaded upper-body support near the scheduled floor contact")
     args = p.parse_args()
-    prepare(args, expand_recordings=args.expand_recordings)
+    prepare(args, expand_recordings=args.expand_recordings, match_support_contacts=args.match_support_contacts)

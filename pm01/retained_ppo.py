@@ -165,3 +165,27 @@ class FloorStartCallback(ActivityCallback):
             self.run.log(dict(update=step, stationary_floor_resets=applied))
             self.rest.check_next_write = True
         return super().on_step_end(args, state, control, **kw)
+
+
+class FloorSupportCallback(FloorStartCallback):
+    def on_train_begin(self, args, state, control, **kw):
+        super().on_train_begin(args, state, control, **kw)
+        self.previous_support_counts = None
+        if self.offset:
+            self.previous_support_counts = read(self.out / f"floor-support-{self.offset}.json")
+
+    def on_step_end(self, args, state, control, **kw):
+        step = self.offset + state.global_step
+        if step == 1 or step % int(os.environ["PM01_SAVE_EVERY"]) == 0:
+            support = kw["env"].motion_command.pm01_floor_support
+            if self.previous_support_counts is not None:
+                if self.previous_support_counts["bodies"] != support.names:
+                    raise ValueError("Support body ordering changed during resume")
+                support.counts += support.counts.new_tensor(self.previous_support_counts["counts"])
+                self.previous_support_counts = None
+            counts = support.counts.tolist()
+            write(self.out / f"floor-support-{step}.json", dict(
+                bodies=support.names, rows=["expected", "near", "credited"], counts=counts,
+            ))
+            self.run.log(dict(update=step, support_reference=sum(counts[0]), support_credited=sum(counts[2])))
+        return super().on_step_end(args, state, control, **kw)
