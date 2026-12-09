@@ -382,6 +382,7 @@ def simulate(
     measure_tick=False,
     record_posture=False,
     advance_step=None,
+    observe_after_failure=False,
 ):
     advance_step = advance if advance_step is None else advance_step
     terms = cfg.manager_env.terminations
@@ -396,6 +397,7 @@ def simulate(
     ema = float(ref["root_pos_w"][0, 2])
     speeds = []
     failure = None
+    first_failure_tick = None
     flight = []
     arm_errors = []
     ankle_errors = []
@@ -452,7 +454,7 @@ def simulate(
                 reasons.append(name)
         if measure_tick:
             tick_times.append(time.perf_counter() - started)
-        if reasons:
+        if reasons and failure is None:
             bodies = set()
             for contact in data.contact:
                 if contact.dist <= 0 and floor in (contact.geom1, contact.geom2):
@@ -466,13 +468,17 @@ def simulate(
                 robot_z=float(data.xpos[sdk.base, 2]),
                 floor_contacts=sorted(bodies),
             )
-            break
+            first_failure_tick = t + 1
+            if not observe_after_failure:
+                break
     result = dict(
         velocity_xy_m_s=np.asarray(speeds).tolist(),
         completed=failure is None,
-        survival_s=(t + 1) * 0.02,
+        survival_s=(first_failure_tick or t + 1) * 0.02,
         first_failure=failure,
     )
+    if observe_after_failure:
+        result["simulated_ticks"] = t + 1
     if record_posture:
         heights, yaws = np.asarray(posture).T
         result["final_mean_root_height_m"] = float(heights.mean())
