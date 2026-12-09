@@ -5,22 +5,12 @@ import sys
 from pathlib import Path
 
 
-def train(teacher_checkpoint=None):
+def create_imitation_env(cfg):
     from types import SimpleNamespace
-    import torch
-    import numpy as np
-    import wandb
-    from omegaconf import OmegaConf
-    from gear_sonic.train_agent_trl import create_manager_env
-    from pm01.paths import WORK, write
-    from pm01.models import build, project
-    from pm01.learning import setup_env, save
-    from pm01.sonic_action_imitation import train_rollout
 
-    out = Path(os.environ["PM01_STAGE_DIR"])
-    cfg = OmegaConf.load(out / "train.yaml")
-    np.random.seed(cfg.seed)
-    torch.manual_seed(cfg.seed)
+    from gear_sonic.train_agent_trl import create_manager_env
+    from pm01.learning import setup_env
+
     env = create_manager_env(cfg, "cuda:0", SimpleNamespace(headless=True))
     setup_env(env, cfg.seed)
     from gear_sonic.utils.obs_utils import get_group_term_obs_shape
@@ -40,6 +30,25 @@ def train(teacher_checkpoint=None):
         env_cfg.obs.group_obs_names[group] = names
         env_cfg.obs.obs_dims[group] = env_cfg.robot.algo_obs_dim_dict[group] = size
     env_cfg.robot.actions_dim = raw.action_space.shape[-1]
+    return env
+
+
+def train(teacher_checkpoint=None):
+    import torch
+    import numpy as np
+    import wandb
+    from omegaconf import OmegaConf
+    from pm01.paths import WORK, write
+    from pm01.models import build, project
+    from pm01.learning import save
+    from pm01.sonic_action_imitation import train_rollout
+
+    out = Path(os.environ["PM01_STAGE_DIR"])
+    cfg = OmegaConf.load(out / "train.yaml")
+    np.random.seed(cfg.seed)
+    torch.manual_seed(cfg.seed)
+    env = create_imitation_env(cfg)
+    env_cfg = env.config
     teacher = build(False, env_cfg)
     teacher.load_state_dict(
         torch.load(teacher_checkpoint or WORK / "teacher/last.pt", weights_only=True, map_location="cpu")["policy"]

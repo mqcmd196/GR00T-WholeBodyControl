@@ -125,6 +125,10 @@ class ArmPolicy(nn.Module):
         self.arm = arm
 
     @property
+    def max_rollout_history(self):
+        return self.actor.max_rollout_history
+
+    @property
     def actor_module(self):
         return self.actor.actor_module
 

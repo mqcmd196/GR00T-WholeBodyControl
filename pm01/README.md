@@ -1262,3 +1262,39 @@ handoff after the rise, the original teacher held in 8/72 and the correction in
 9/72. All nine holds came from one window. Five starting poses were distinct.
 The fitted commands remain specific to the demonstrated recordings.
 [Per-start simulation results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-floor-prefix-497692)
+
+### Distilling the kneeling teacher into SONIC
+
+Adding 21 knee-supported recordings from 15 training people raised the direct
+teacher's two-second standing holds to 45/72 at the selected 3,000-update
+checkpoint. The common SONIC controller held in 11/72 on the same four-person
+validation panel. Switching to SONIC after that teacher had risen preserved
+45/72. Both controllers recovered in 0/36 verified starts on the separate
+floor panel. [Teacher training](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-knee-v2-20261209-teacher)
+・ [Physical holds at all six checkpoints](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-floor-cases-sdk-497690)
+
+To transfer the teacher's knee rises, supply the selected teacher update and the
+common robot-reference SONIC. On the added knee clips the specialist supplies
+action labels. On every other training clip the frozen common controller
+supplies the labels. The student receives its ordinary robot reference and body
+history. Its last two decoder layers learn, and its calibrated arm correction
+is included in the saved controller.
+
+```bash
+trial="$OUT/knee-sonic-distill"
+python -m pm01.knee_distillation prepare --source "$KNEE_TEACHER_RUN" \
+  --teacher "$KNEE_TEACHER_RUN/teacher/update-3000.pt" --sonic "$SONIC" \
+  --work "$trial" --run-id "$WANDB_RUN_ID"
+export PM01_WORK="$trial" PM01_STAGE_DIR="$trial/distill"
+python -m pm01.knee_distillation verify --work "$trial"
+python -m pm01.knee_distillation train --work "$trial"
+python -m pm01.knee_distillation verify --work "$trial" --completed
+python -m pm01.knee_student_review --work "$trial" --knees "$KNEE_VALIDATION" \
+  --train "$KNEE_TEACHER_RUN/knee-training-panel.json" --floor "$FLOOR_VALIDATION" \
+  --library "$VALIDATION_LIBRARY" --catalog "$MOTION_CATALOG" --output "$trial/sdk"
+```
+
+The SDK evaluation measures student-only holds at 100, 200, 400 and 600 updates.
+It compares the selected and final weights on the training knee clips, the
+separate floor panel, and ordinary validation motions including walks from the
+official standing pose.
