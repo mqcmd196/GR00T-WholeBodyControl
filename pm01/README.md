@@ -1472,3 +1472,45 @@ python -m pm01.floor_stand_handoff --plan "$CONTACT_WINDOWS/motions.json" \
 The panel records the source recording and frame range for every window.
 The SDK output includes the initial contact loads and the two-second standing
 hold for every controller, damping, delay and starting state.
+
+### Training on lying-to-standing recordings
+
+Two-layer action distillation from the elbow teacher used 2,079,153
+teacher-labelled control frames from three windows. On those training windows
+with fresh starting states, the student rose from measured elbow support and
+held for two seconds in 1/23, 0/19, 3/18 and 0/17 loaded cases at updates
+100, 200, 400 and 600. All three holds at update 400 occurred at zero
+command delay. The direct teacher held 11/18 on the same panel. The
+separate floor validation panel had 36 actual floor starts and zero holds
+at every checkpoint. The ordinary controller and explicit knee command
+remain the SIM defaults for their respective inputs.
+[SDK evaluation and checkpoints](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-elbow-online-sdk-504614)
+
+To extend the direct teacher’s coverage, start with the BONES actor-split
+inventory. These commands retarget full-length back, side and stomach
+rise recordings, measure their initial load in the official EDU simulator,
+and prepare the next teacher run from a trained checkpoint.
+
+```bash
+python -m pm01.lying_recovery_references --inventory "$BONES_INVENTORY" \
+  --bones "$BONES_ROOT" --output "$LYING_REFERENCES"
+python -m pm01.floor_stand_handoff --plan "$LYING_REFERENCES/motions.json" \
+  --teacher "$FLOOR_TEACHER" --sonic "$COMMON_SONIC" --controllers sonic teacher \
+  --split train --seeds 0 942031 --output "$TRAIN_SUPPORT"
+python -m pm01.prepare_lying_teacher --parent "$STATIONARY_TEACHER_RUN" \
+  --teacher "$FLOOR_TEACHER" --ordinary "$COMMON_SONIC" --inventory "$BONES_INVENTORY" \
+  --panel "$LYING_REFERENCES/motions.json" --measurements "$TRAIN_SUPPORT" \
+  --output "$NEW_TEACHER_RUN" --updates 2400
+```
+
+The geometry check found candidate windows in 24 training recordings from
+seven people and four validation recordings from one other person. A
+window enters training if both controllers load its intended body group by
+at least 10% of body weight in at least six of twelve matched conditions.
+Fifteen windows from 14 original training recordings met that criterion,
+including six elbow, five chest and four pelvis or proximal hip windows.
+Their joint sampling probability is 25%, balanced by person, recording and
+window. The training retains the earlier 70 references and the teacher’s
+Adam and scheduler state. At baseline the teacher recovered in 0/512
+training and 0/92 validation trials with measured upper-body support.
+These counts merge repeated evaluations of the same source frame interval.
