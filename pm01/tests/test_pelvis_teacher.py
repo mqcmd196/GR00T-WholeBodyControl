@@ -32,3 +32,22 @@ def test_widening_preserves_actions_and_optimizer(monkeypatch, tmp_path):
     torch.testing.assert_close(moments["exp_avg"][:, :-2], momentum)
     with pytest.raises(ValueError):
         widen_checkpoint(payload)
+
+
+def test_counterfactual_labels_keep_the_original_motor_command(monkeypatch, tmp_path):
+    import numpy as np
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01.floor_pelvis_sensitivity import PelvisComparison
+
+    def policy(obs):
+        z, vz = obs["measured_pelvis_vertical"].unbind(-1)
+        return (2 * z + 4 * vz).unsqueeze(-1).expand(-1, -1, 24)
+
+    ctrl = PelvisComparison(policy, 20)
+    observed = {"measured_pelvis_vertical": torch.tensor([[[.1, -.1]]])}
+    ref = {"root_pos_w": np.array([[0., 0., .3]]), "body_lin_vel_w": np.array([[[0., 0., .4]]])}
+    target = ctrl.at(observed, ref, 0, None, SimpleNamespace(scale=np.full(24,.5)))
+    torch.testing.assert_close(target, policy(observed))
+    np.testing.assert_allclose(ctrl.input_error, [.2,.5], atol=1e-6)
+    np.testing.assert_allclose(ctrl.target_change[0], .2, atol=1e-6)
+    np.testing.assert_allclose(ctrl.target_change[1], 1., atol=1e-6)
