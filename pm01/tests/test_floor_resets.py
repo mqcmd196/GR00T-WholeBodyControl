@@ -164,3 +164,40 @@ def test_teacher_trial_rejects_another_runs_outputs(monkeypatch, tmp_path):
     (stage / "last.pt").write_bytes((stage / "update-600.pt").read_bytes())
     write(stage / "complete.json", {"updates": 600, "wandb_url": "https://example.org/runs/expected-teacher"})
     verify(tmp_path, completed=True)
+
+
+def test_floor_prefix_uses_named_joint_scales_and_returns_to_teacher(monkeypatch, tmp_path):
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01.floor_prefix_search import JOINTS, PrefixTeacher, prefix_actions
+
+    # Include an unaffected joint and reverse the control order.
+    names = [f"J{i:02d}_{n}" for i, n in enumerate(["WAIST_YAW", *reversed(JOINTS)])]
+    sdk = SimpleNamespace(names=names, scale=np.linspace(0.2, 0.7, len(names)))
+    offsets = np.zeros((2, len(JOINTS)))
+    offsets[:, 0] = [0.18, -0.12]
+    correction = prefix_actions(sdk, offsets)
+    angle = correction.numpy() * sdk.scale
+    np.testing.assert_allclose(angle[[0, 10, 30], -1], [0, 0.18, -0.12], atol=1e-7)
+    np.testing.assert_array_equal(angle[:, :-1], 0)
+    base_action = torch.ones(1, len(names))
+    policy = PrefixTeacher(lambda obs: base_action, 150, correction)
+    assert torch.equal(policy.at(None, None, 0, None, sdk), base_action)
+    assert torch.equal(policy.at(None, None, 50, None, sdk), base_action)
+    with pytest.raises(ValueError):
+        prefix_actions(sdk, offsets + 1)
+
+
+def test_floor_prefix_early_handoff_keeps_actual_switch_tick(monkeypatch, tmp_path):
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01 import floor_stand_handoff as handoff
+    from pm01.floor_prefix_search import PrefixTeacher
+
+    monkeypatch.setattr(handoff, "strict_rise", lambda sdk: True)
+    rise, stand = torch.zeros(1), torch.ones(1)
+    correction = torch.zeros(50, 1)
+    policy = PrefixTeacher(lambda obs: rise, 130, correction, lambda obs: stand, switch_after_prefix=True)
+    data = SimpleNamespace(qpos=np.zeros(31))
+    assert torch.equal(policy.at(None, None, 49, data, None), rise)
+    assert torch.equal(policy.at(None, None, 50, data, None), stand)
+    assert torch.equal(policy.at(None, None, 130, data, None), stand)
+    assert policy.source_recovered and policy.switch_tick == 50

@@ -68,7 +68,7 @@ class StandHandoff:
         if t == self.end:
             self.source_recovered = strict_rise(sdk)
             self.hold_xy = data.qpos[:2].copy()
-            if self.source_recovered and self.stand is not None:
+            if self.source_recovered and self.stand is not None and self.switch_tick is None:
                 self.switch_tick = t
         actor = self.rise if self.switch_tick is None else self.stand
         return actor(obs)
@@ -85,6 +85,43 @@ class StandingProbe(RestingFloorStart):
         self.support_history.append(self.final_support[-1])
         self.xy.append(data.qpos[:2].copy())
         return errors
+
+
+def measure_hold(sdk, cfg, controller, ref, delay_ms):
+    boundary = controller.end
+    outcome = simulate(sdk, cfg, controller, ref, delay_ms // 20)
+    held = np.asarray(sdk.observed[boundary:]).reshape(-1, 4)
+    stable = (
+        (held[:, 2] > 0.65)
+        & (held[:, 3] > 0.85)
+        & np.asarray(sdk.support_history[boundary:], dtype=bool)
+    )
+    drift = None
+    if len(held):
+        drift = float(
+            np.linalg.norm(np.asarray(sdk.xy[boundary:]) - controller.hold_xy, axis=1).max()
+        )
+    success = bool(
+        outcome["completed"]
+        and controller.source_recovered
+        and len(held) == HOLD_TICKS
+        and stable.all()
+        and drift <= 0.20
+    )
+    peak = max(sum(v.values()) for v in sdk.early_loads) / sdk.weight_n
+    return dict(
+        floor_start=bool(sdk.initial_height < 0.45 and (set.union(*sdk.early) - sdk.feet)),
+        early_peak_nonfoot_weight_fraction=peak,
+        source_ticks=boundary,
+        source_recovered=controller.source_recovered,
+        switch_tick=controller.switch_tick,
+        hold_ticks=len(held),
+        upright_feet_only_ticks=int(stable.sum()),
+        max_drift_m=drift,
+        strict_hold=success,
+        survival_s=outcome["survival_s"],
+        first_failure=outcome["first_failure"],
+    )
 
 
 @torch.inference_mode()
@@ -130,46 +167,10 @@ def run(args):
                 for ms in (0, 20, 40):
                     for name in args.controllers:
                         controller = StandHandoff(*actors[name], boundary)
-                        outcome = simulate(sdk, cfg, controller, ref, ms // 20)
-                        held = np.asarray(sdk.observed[boundary:]).reshape(-1, 4)
-                        stable = (
-                            (held[:, 2] > 0.65)
-                            & (held[:, 3] > 0.85)
-                            & np.asarray(sdk.support_history[boundary:], dtype=bool)
-                        )
-                        drift = None
-                        if len(held):
-                            drift = float(
-                                np.linalg.norm(np.asarray(sdk.xy[boundary:]) - controller.hold_xy, axis=1).max()
-                            )
-                        success = bool(
-                            outcome["completed"]
-                            and controller.source_recovered
-                            and len(held) == HOLD_TICKS
-                            and stable.all()
-                            and drift <= 0.20
-                        )
-                        peak = max(sum(v.values()) for v in sdk.early_loads) / sdk.weight_n
+                        metrics = measure_hold(sdk, cfg, controller, ref, ms)
                         result["cases"].append(
-                            dict(
-                                clip=r["key"],
-                                start_frame=start,
-                                seed=seed,
-                                damping=damping,
-                                delay_ms=ms,
-                                controller=name,
-                                floor_start=bool(sdk.initial_height < 0.45 and (set.union(*sdk.early) - sdk.feet)),
-                                early_peak_nonfoot_weight_fraction=peak,
-                                source_ticks=boundary,
-                                source_recovered=controller.source_recovered,
-                                switch_tick=controller.switch_tick,
-                                hold_ticks=len(held),
-                                upright_feet_only_ticks=int(stable.sum()),
-                                max_drift_m=drift,
-                                strict_hold=success,
-                                survival_s=outcome["survival_s"],
-                                first_failure=outcome["first_failure"],
-                            )
+                            dict(clip=r["key"], start_frame=start, seed=seed, damping=damping,
+                                 delay_ms=ms, controller=name, **metrics)
                         )
         write(args.output.with_suffix(".partial.json"), result)
     write(args.output, result)

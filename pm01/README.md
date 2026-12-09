@@ -1215,3 +1215,50 @@ When submitting either prepared teacher, set `PM01_WORK` to that trial and
 selected trial path. This checks the resolved training data and output paths,
 initial weights and unused output directory. After training, repeat with
 `--completed` to check the final weights, update count and W&B run ID.
+
+The stationary phase replay teacher sampled the three target recordings 49,920–50,197
+times each in 3,600 updates. At all six checkpoints it recovered from 0/36 verified
+floor starts on the held-out recordings, matching the parent. With the original
+start of each target recording it held standing for two seconds in 0/36 training
+trials. At the last checkpoint it held in 5/72 on the separate kneeling panel.
+The parent held in 3/72 and the general SONIC controller in 11/72.
+[Matched SDK results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-floor-cases-sdk-497692)
+
+To test whether an initial joint command can enable a rise, fit a separate
+correction for each training recording. The command adds at most 0.24 rad to the
+teacher's hip, knee, shoulder and elbow targets during the first second. The
+teacher then controls the rest of the rise and the two-second standing hold.
+Each of two additional starting poses is evaluated with both damping profiles
+and all three delays. The results apply to the training recordings supplied.
+
+```bash
+python -m pm01.floor_prefix_search --plan "$TRAIN_FLOOR_PANEL" \
+  --policy "$PHASE_TEACHER/last.pt" --output "$OUT/floor-prefix"
+```
+
+On the two new starting poses (36 trials across the three training clips), the
+teacher held standing for two seconds in 3 trials with its original actions and
+18 with the fitted correction. The two successful recordings came from the same
+person. To check the common controller on those recordings, run the paired
+replay below. It measures SONIC alone, the teacher with and without the
+correction, and handoff to SONIC after one second or after a verified rise.
+
+```bash
+python -m pm01.floor_prefix_replay --plan "$TRAIN_FLOOR_PANEL" \
+  --teacher "$PHASE_TEACHER/last.pt" --sonic "$SONIC" --fit "$OUT/floor-prefix" \
+  --seeds 957033 957034 --output "$OUT/floor-prefix/handoff.json"
+```
+
+With two further initial poses on the two fitted recordings, the corrected
+teacher held in 15/24 trials. Switching to SONIC after the measured rise
+preserved 14/24, compared with 0/24 for the same switch after the original
+teacher's rise. Switching at one second held in 0/24. SONIC alone held in 0/24.
+
+For transfer between training recordings, add `--transfer-panel "$OTHER_FLOOR_PANEL"`
+and use new seeds. The simulator selects a fitted correction using the starting
+joint angles and gravity direction in the pelvis frame. On six elbow-supported
+windows from two other training people, both teachers alone held in 0/72. With
+handoff after the rise, the original teacher held in 8/72 and the correction in
+9/72. All nine holds came from one window. Five starting poses were distinct.
+The fitted commands remain specific to the demonstrated recordings.
+[Per-start simulation results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-floor-prefix-497692)
