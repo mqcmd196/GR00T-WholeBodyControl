@@ -108,10 +108,11 @@ def measure_hold(sdk, cfg, controller, ref, delay_ms):
         and stable.all()
         and drift <= 0.20
     )
-    peak = max(sum(v.values()) for v in sdk.early_loads) / sdk.weight_n
+    peak_loads = max(sdk.early_loads, key=lambda loads: sum(loads.values()))
     return dict(
         floor_start=bool(sdk.initial_height < 0.45 and (set.union(*sdk.early) - sdk.feet)),
-        early_peak_nonfoot_weight_fraction=peak,
+        early_peak_nonfoot_weight_fraction=sum(peak_loads.values()) / sdk.weight_n,
+        early_peak_nonfoot_load_n={sdk.m.body(i).name: float(v) for i, v in peak_loads.items()},
         source_ticks=boundary,
         source_recovered=controller.source_recovered,
         switch_tick=controller.switch_tick,

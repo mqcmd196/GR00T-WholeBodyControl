@@ -158,7 +158,8 @@ def run(a):
             tracker = AnkleFallback(tracker, load(a.three_point_fallback)).eval()
     else:
         state = torch.load(a.smpl, map_location="cpu", weights_only=True)
-        if state["controller"] != digest(a.policy) or state["mode"] != "smpl":
+        adapter_source = getattr(a, "smpl_source_policy", None) or a.policy
+        if state["controller"] != digest(adapter_source) or state["mode"] != "smpl":
             raise ValueError("SMPL weights do not match this controller")
         smpl = ModeController(actor, "smpl")
         smpl.load_adapter(state)
@@ -206,6 +207,8 @@ def run(a):
     if pico_model is not None:
         metadata["pico_forecast_sha256"] = digest(a.pico_forecast)
         metadata["pico_adaptive"] = getattr(a, "pico_adaptive", False)
+    if getattr(a, "smpl_source_policy", None):
+        metadata["adapter_training_controller_sha256"] = state["controller"]
     if getattr(a, "both_ankles_dropout", False):
         metadata["simultaneous_ankle_dropout_frames"] = 100
     if getattr(a, "alternating_ankle_reconnect", False):
@@ -271,6 +274,10 @@ if __name__ == "__main__":
     )
     p.add_argument("--pico-forecast", type=Path, help="Learned 60 ms local-joint PICO prediction")
     p.add_argument("--smpl-lookahead", type=int, choices=range(10), default=9)
+    p.add_argument(
+        "--smpl-source-policy", type=Path,
+        help="Evaluate a frozen SMPL adapter on another decoder. Supply its original training controller.",
+    )
     outages = p.add_mutually_exclusive_group()
     outages.add_argument(
         "--alternating-ankle-reconnect", action="store_true",
@@ -297,6 +304,8 @@ if __name__ == "__main__":
         help="Hold only recently stationary ankles in world space during brief outages",
     )
     a = p.parse_args()
+    if a.smpl_source_policy and not a.smpl:
+        p.error("--smpl-source-policy requires --smpl")
     if (a.both_ankles_dropout or a.alternating_ankle_reconnect or a.three_point_fallback) and not a.tracker:
         p.error("Ankle disconnection and fallback require the five-point tracker input")
     if a.recorded_channels and not a.tracker:

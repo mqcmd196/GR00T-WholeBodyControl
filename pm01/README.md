@@ -1300,3 +1300,37 @@ The SDK evaluation measures student-only holds at 100, 200, 400 and 600 updates.
 It compares the selected and final weights on the training knee clips, the
 separate floor panel, and ordinary validation motions including walks from the
 official standing pose.
+
+The selected student at update 400 held standing for two seconds in 33 of 72
+knee-start conditions. The initial SONIC held in 11 and the direct teacher held
+in 45. Responses depended on the starting posture. On a separate floor panel,
+36 of 72 conditions actually started on the floor and the student rose in zero.
+Passing the knee check applies to robot-reference inference in simulation.
+
+| Official SDK validation | Initial SONIC | Selected student (400) | Final student (600) |
+| --- | ---: | ---: | ---: |
+| Motion tracking, all 612 conditions | 447 | 452 | 450 |
+| BONES, 432 conditions | 365 | 369 | 369 |
+| LAFAN walking, 96 conditions | 59 | 59 | 57 |
+| LAFAN other daily motions, 84 conditions | 23 | 24 | 24 |
+| Official standing start, 96 conditions overlapping the groups above | 69 | 69 | 69 |
+
+On paired development recordings, 60 ms three-point tracking improved from
+48 to 54 of 96 completions. Five-point tracking with ankles fell from 77 to
+70 of 96, and simulated PICO SMPL from 79 to 70 of 90. The unsteered
+30-second 2.2 m/s command met its speed criteria in 6 of 6 drive/delay
+conditions with the original decoder and 2 of 6 with the selected student.
+The command and tracker bundle continues to use the original decoder.
+[Training and checkpoints](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-knee-sonic-named-20261209)
+· [Paired SDK results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-knee-mode-review-500276)
+
+Add `--export-controller "$trial/robot-reference"` to the review command above to
+export the passing **selected** checkpoint as `last.pt` and
+`robot-reference.torchscript.pt`. The export checks the evaluated weight hash
+and compares the reloaded TorchScript controller with eager inference. For a
+separate training run, `--retain-run "$COMMAND_BUNDLE/references/run-2p2.npz"`
+on the prepare command adds the 50 Hz running reference to the frozen parent
+labels. It gives that reference 20% of the ordinary-motion sampling mass and
+preserves each knee clip’s sampling probability. The training logs record
+actual draws and control frames for each reference. Run the same motion,
+tracking and speed panels before selecting a shared controller.

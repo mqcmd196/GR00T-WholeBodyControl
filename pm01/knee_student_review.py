@@ -2,6 +2,8 @@
 
 import argparse
 from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import joblib
@@ -10,6 +12,48 @@ import torch
 from pm01.floor_stand_handoff import run as stand_handoff
 from pm01.paths import digest, read, write
 from pm01.teacher_validation import case_key, score_policy
+
+
+def export_selected(work, evaluation, output):
+    """Export the assessed robot-reference student as eager and traced SIM controllers."""
+    from pm01.modalities import load_actor
+    from pm01.validation import export_robot_reference
+
+    report = read(evaluation)
+    step = report["selected"]
+    if not report["passes"] or step is None or step not in report["eligible"]:
+        raise ValueError("No student passed the knee and ordinary motion checks")
+    checkpoint = work / f"distill/update-{step}.pt"
+    expected = report["milestones"][str(step)]["sha256"]
+    if (
+        expected != read(work / "distill/complete.json")["checkpoints"][str(step)]
+        or digest(checkpoint) != expected
+    ):
+        raise ValueError("Selected weights differ from the measured checkpoint")
+    selection = dict(update=step, checkpoint_sha256=expected, evaluation_sha256=digest(evaluation))
+    eager = "last.pt"
+    traced = "robot-reference.torchscript.pt"
+    if output.exists():
+        if not all((output / name).is_file() for name in ("selection.json", eager, traced)):
+            raise FileExistsError(f"Incomplete controller at {output}")
+        receipt = read(output / "selection.json")
+        if (
+            receipt["selection"] != selection
+            or digest(output / eager) != expected
+            or digest(output / traced) != receipt["torchscript_sha256"]
+        ):
+            raise FileExistsError(f"Incompatible controller at {output}")
+        return
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent) as tmp:
+        bundle = Path(tmp) / "controller"
+        bundle.mkdir()
+        shutil.copyfile(checkpoint, bundle / eager)
+        if digest(bundle / eager) != expected:
+            raise ValueError("Checkpoint changed while copying")
+        export_robot_reference(load_actor(bundle / eager), bundle / traced)
+        write(bundle / "selection.json", dict(selection=selection, torchscript_sha256=digest(bundle / traced)))
+        bundle.rename(output)
 
 
 def holds(panel, policy, teacher, seeds, split, output):
@@ -193,4 +237,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("work", "knees", "train", "floor", "library", "catalog", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
-    review(parser.parse_args())
+    parser.add_argument(
+        "--export-controller", type=Path, help="Publish the passing SDK robot-reference student here"
+    )
+    args = parser.parse_args()
+    review(args)
+    if args.export_controller:
+        export_selected(args.work, args.output / "evaluation.json", args.export_controller)

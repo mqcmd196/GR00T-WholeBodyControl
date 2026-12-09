@@ -87,3 +87,24 @@ def test_distillation_packs_named_isaac_terms_at_reset_and_after_each_step(monke
     )
     torch.testing.assert_close(pack_reference_tokenizer(obs["tokenizer"]), inputs + 3)
     assert metrics["labeled_states"] == 6
+
+
+def test_motion_count_order_is_independent_of_library_order():
+    from pm01.knee_distillation import grouped_counts
+
+    knee = {"knee_2", "knee_1"}
+    per_motion = {"run": 7, "walk": 13, "knee_2": 11, "knee_1": 5}
+    assert grouped_counts(per_motion, knee) == [20, 5, 11]
+
+
+def test_reverse_floor_windows_need_standing_before_the_deepest_low_pose():
+    import numpy as np
+    from pm01.reverse_floor_windows import lowering_span
+
+    height = np.full(260, 0.53)
+    up = np.full(260, 0.7)
+    height[:25], up[:25] = 0.7, 1.0
+    height[[29, 224, 225]], up[[29, 224, 225]] = [0.4, 0.32, 0.30], 0.3
+    assert lowering_span(height, up) == (0, 224)
+    up[20] = 0.5
+    assert lowering_span(height, up) is None

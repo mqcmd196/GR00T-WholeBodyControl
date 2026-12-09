@@ -22,6 +22,15 @@ class Export(torch.nn.Module):
 
 
 @torch.inference_mode()
+def export_robot_reference(actor, path):
+    wrapper = Export(actor).eval()
+    compiled = torch.jit.trace(wrapper, torch.zeros(1, 1410))
+    compiled.save(str(path))
+    samples = torch.randn((3, 1410), generator=torch.Generator().manual_seed(91))
+    torch.testing.assert_close(torch.jit.load(str(path))(samples), wrapper(samples))
+
+
+@torch.inference_mode()
 def finish(work, group, project, no_wandb):
     torch.set_num_threads(1)
     data = joblib.load(DATA / "validation.pkl")

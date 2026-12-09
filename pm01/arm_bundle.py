@@ -15,7 +15,7 @@ def package(work, output, parent_path, verified_policy=None):
     from pm01.evaluate import SDKWalk, settings
     from pm01.modalities import load_actor
     from pm01.paths import DESCRIPTION, SDK, digest, read, write
-    from pm01.validation import Export
+    from pm01.validation import export_robot_reference
 
     parent_sha = digest(parent_path)
     raw = torch.load(parent_path, weights_only=True, map_location="cpu", mmap=True)
@@ -102,14 +102,9 @@ def package(work, output, parent_path, verified_policy=None):
         sha = digest(model)
         manifest["sha256"]["controller/last.pt"] = sha
         actor = load_actor(model)
-        with torch.inference_mode():
-            wrapper = Export(actor).eval()
-            compiled_path = bundle / "controller/robot-reference.torchscript.pt"
-            compiled = torch.jit.trace(wrapper, torch.zeros(1, 1410))
-            compiled.save(str(compiled_path))
-            test_input = torch.randn((3, 1410), generator=torch.Generator().manual_seed(91))
-            torch.testing.assert_close(torch.jit.load(str(compiled_path))(test_input), wrapper(test_input))
-            manifest["sha256"]["controller/robot-reference.torchscript.pt"] = digest(compiled_path)
+        compiled_path = bundle / "controller/robot-reference.torchscript.pt"
+        export_robot_reference(actor, compiled_path)
+        manifest["sha256"]["controller/robot-reference.torchscript.pt"] = digest(compiled_path)
         (bundle / "modes").mkdir()
         for mode, src in adapters.items():
             weights = torch.load(src, weights_only=True, map_location="cpu")

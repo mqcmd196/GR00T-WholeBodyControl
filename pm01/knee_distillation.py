@@ -18,6 +18,7 @@ from pm01.paths import digest, read, write
 STEPS = (100, 200, 400, 600)
 SEED = 712049
 LR = 3e-5
+RUN_KEY = "pm01_native_running_stride"
 
 
 class KneeLabels(nn.Module):
@@ -42,7 +43,37 @@ class KneeLabels(nn.Module):
         return torch.where(self.is_knee[ids][:, None, None], self.teacher(state), self.parent(state))
 
 
-def prepare(source, teacher, sonic, out, run_id):
+def include_running_reference(work, packed, data, rows, knee, resets):
+    import joblib
+    from pm01.native_run_command import load_reference
+    from pm01.paths import SDK
+    from pm01.run_stride import extend
+
+    key = RUN_KEY
+    if key in data:
+        raise ValueError(f"Training library already contains {key}")
+    item, _, _ = load_reference(packed, SDK, 9.0)
+    item, stride = extend(item, 30.0)
+    mass = sum(r["weight"] for r in rows if r["key"] not in knee) * 0.20
+    records = [dict(r, weight=r["weight"] if r["key"] in knee else 0.80 * r["weight"]) for r in rows]
+    records.append(dict(key=key, weight=mass, group="parent_running", split="train", source_sha256=digest(packed)))
+    path = work / "data/train.pkl"
+    joblib.dump({**data, key: item}, path)
+    write(work / "data/manifest.json", dict(clips=records))
+    write(work / "floor_resets.json", dict(resets, source_manifest=digest(path)))
+    write(
+        work / "running_reference.json",
+        dict(key=key, source_sha256=digest(packed), weight=mass, frames=len(item["dof"]), stride=stride),
+    )
+
+
+def grouped_counts(per_motion, knee_keys):
+    """Pool ordinary references in the first bin and preserve each knee reference in order."""
+    ordinary = sum(count for key, count in per_motion.items() if key not in knee_keys)
+    return [ordinary, *(per_motion[key] for key in sorted(knee_keys))]
+
+
+def prepare(source, teacher, sonic, out, run_id, retain_run=None):
     import joblib
 
     from pm01.modalities import load_actor
@@ -92,10 +123,14 @@ def prepare(source, teacher, sonic, out, run_id):
         }
         for name, src in files.items():
             shutil.copyfile(src, work / name)
+        inputs = list(files)
+        if retain_run:
+            include_running_reference(work, retain_run, data, rows, selected, resets)
+            inputs.append("running_reference.json")
         write(
             work / "knee_distillation.json",
             dict(
-                inputs={k: digest(work / k) for k in files},
+                inputs={k: digest(work / k) for k in inputs},
                 knee_keys=sorted(selected),
                 source_update=step,
                 steps=STEPS,
@@ -159,7 +194,7 @@ def train(work):
     lengths = command.motion_lib.get_motion_num_steps(torch.arange(len(keys), device=device))
     rest = StationaryFloorStarts(keys, lengths.tolist(), reset_spec["phases"], reset_spec["probability"], device)
     command.stationary_start_sampler = rest
-    counts = install_counts(env, knee)
+    counts = install_counts(env, keys)
     student = load_actor(work / "inputs/sonic.pt").to(device).requires_grad_(False).eval()
     frozen = deepcopy(student).requires_grad_(False).eval()
     specialist = load_actor(work / "inputs/teacher.pt", student=False).to(device)
@@ -203,28 +238,40 @@ def train(work):
             if step == 1 or step in STEPS:
                 frames = labels.frames.tolist()
                 by_key = dict(zip(keys, frames, strict=True))
-                actual = counts.tolist()
-                if sum(frames) != step * 24 * nenv or [by_key[k] for k in sorted(knee)] != actual[1][1:]:
+                draw_counts, action_counts = counts.tolist()
+                draws_by_key = dict(zip(sorted(keys), draw_counts[1:], strict=True))
+                actions_by_key = dict(zip(sorted(keys), action_counts[1:], strict=True))
+                if (
+                    draw_counts[0]
+                    or action_counts[0]
+                    or sum(frames) != step * 24 * nenv
+                    or by_key != actions_by_key
+                ):
                     raise RuntimeError("Expert labels do not match the actual motion at the control tick")
                 if not rest.verified or not int(rest.counts.sum()):
                     raise RuntimeError("No physically verified stationary resets")
                 activity = dict(
                     update=step,
                     keys=sorted(knee),
-                    draws=actual[0],
-                    frames=actual[1],
+                    draws=grouped_counts(draws_by_key, knee),
+                    frames=grouped_counts(by_key, knee),
+                    motion_draws=draws_by_key,
                     label_frames=by_key,
                     stationary_keys=keys,
                     stationary_counts=rest.counts.tolist(),
                     physics=rest.verified,
                 )
                 write(stage / f"activity-{step}.json", activity)
+                running_metrics = {}
+                if RUN_KEY in by_key:
+                    running_metrics = dict(running_frames=by_key[RUN_KEY], running_draws=draws_by_key[RUN_KEY])
                 run.log(
                     dict(
                         update=step,
-                        specialist_frames=sum(actual[1][1:]),
-                        retention_frames=actual[1][0],
+                        specialist_frames=sum(activity["frames"][1:]),
+                        retention_frames=activity["frames"][0],
                         stationary_resets=int(rest.counts.sum()),
+                        **running_metrics,
                     )
                 )
                 rest.check_next_write = True
@@ -245,6 +292,9 @@ def main():
     for name in ("source", "teacher", "sonic", "work"):
         prep.add_argument("--" + name, type=Path, required=True)
     prep.add_argument("--run-id", required=True)
+    prep.add_argument(
+        "--retain-run", type=Path, help="Include the packed 2.2 m/s stride among frozen parent labels"
+    )
     check = sub.add_parser("verify")
     check.add_argument("--completed", action="store_true")
     check.add_argument("--work", type=Path, required=True)
@@ -252,7 +302,7 @@ def main():
     run.add_argument("--work", type=Path, required=True)
     a = parser.parse_args()
     if a.mode == "prepare":
-        prepare(a.source, a.teacher, a.sonic, a.work, a.run_id)
+        prepare(a.source, a.teacher, a.sonic, a.work, a.run_id, a.retain_run)
     elif a.mode == "verify":
         verify(a.work, completed=a.completed)
     else:
