@@ -215,3 +215,34 @@ class PelvisFloorCallback(FloorSupportCallback):
             write(self.out / f"pelvis-state-{step}.json", record)
             self.run.log(dict(update=step, pelvis_height_weight=norms[0].item(), pelvis_speed_weight=norms[1].item()))
         return super().on_step_end(args, state, control, **kw)
+
+
+class FadingPelvisSupportCallback(PelvisFloorCallback):
+    """Give the low-pose teacher a temporary physical aid, then train it without the aid."""
+
+    def on_train_begin(self, args, state, control, **kw):
+        from pm01.floor_assistance import TrainingPelvisSupport
+
+        super().on_train_begin(args, state, control, **kw)
+        rows = read(WORK / "lying-training-panel.json")["motions"]
+        if not rows or any(r["split"] != "train" or r["family"] != "floor" for r in rows):
+            raise ValueError("Virtual support requires an exclusively floor-training panel")
+        self.support = TrainingPelvisSupport(kw["env"], {row["key"] for row in rows}, self.offset + 1)
+        self.support.install()
+        self.support_start = self.offset
+
+    def on_step_end(self, args, state, control, **kw):
+        from pm01.floor_assistance import assistance_scale
+
+        step = self.offset + state.global_step
+        # Also record the last assisted rollout and the first fully unassisted one.
+        if step in (1, 1199, 1200) or step % int(os.environ["PM01_SAVE_EVERY"]) == 0:
+            s = self.support.receipt()
+            s.update(update=step, counts_since_update=self.support_start)
+            write(self.out / f"assistance-{step}.json", s)
+            self.run.log(dict(update=step, pelvis_assistance_scale=s["scale"],
+                              pelvis_assisted_frames=s["applied_frames"]))
+        self.support.scale = assistance_scale(step + 1)
+        # At the release boundary confirm that the preceding substep's force has cleared.
+        self.support.capture_readback = True
+        return super().on_step_end(args, state, control, **kw)
