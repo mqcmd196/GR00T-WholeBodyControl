@@ -1407,3 +1407,32 @@ completed 37/72, gaining 31 conditions and losing five. With two additional
 initial states on the same recordings, the counts were 11/72 and 25/72.
 Every successful two-second hold led to a completed three-second walk.
 [SDK rollouts and paired counts](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-knee-walking-501875)
+
+### Distilling a floor-recovery teacher on SDK states
+
+A direct-reference teacher can supply action labels for a separate recovery
+command. Pass a training-only floor panel with the path and SHA-256 of each
+PM01 reference. In SDK simulation, the first pass collects the teacher's
+actions during rises that end in a two-second standing hold. The second adds
+labels for states reached by the first student, including failed rises. Both
+passes fit the last SONIC output layer. The simulator keeps the parent's arm
+correction and physical termination thresholds.
+
+```bash
+python -m pm01.sdk_recovery_distill --plan "$TRAIN_FLOOR_PANEL" \
+  --parent "$COMMON_SONIC" --teacher "$FLOOR_TEACHER" --output "$SDK_FIT" \
+  --seeds 0 935021 935022 --run-id "$WANDB_RUN_ID"
+```
+
+On three training windows from two recordings, the fit used 8,323 action
+labels. Under fresh starts the second student stood up from measured elbow
+support and held for two seconds in 2 of 18 elbow-loaded cases. The direct
+teacher did so in 11 of 18. Both student successes came from one recording.
+All controllers scored zero holds on the 36 actual floor starts in the
+separate validation panel. [SDK physical evaluation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-sdk-elbow-review-20261209)
+
+For interactive Isaac distillation, `pm01.knee_distillation prepare` also
+accepts `--specialist-panel "$TRAIN_FLOOR_PANEL"`. It verifies each SDK
+reference against the teacher's training library, labels these recordings with
+the direct teacher, and labels the other recordings with the ordinary SONIC.
+The original sampling probabilities are preserved.

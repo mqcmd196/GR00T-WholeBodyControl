@@ -22,7 +22,7 @@ RUN_KEY = "pm01_native_running_stride"
 
 
 class KneeLabels(nn.Module):
-    """Use the specialist on supported-knee recordings and the parent SONIC everywhere else."""
+    """Use the specialist for the selected recordings and the parent SONIC elsewhere."""
 
     max_rollout_history = 1
 
@@ -73,7 +73,32 @@ def grouped_counts(per_motion, knee_keys):
     return [ordinary, *(per_motion[key] for key in sorted(knee_keys))]
 
 
-def prepare(source, teacher, sonic, out, run_id, retain_run=None, balance_groups=False):
+def floor_label_keys(panel, data):
+    """Match caller-supplied floor demonstrations to the actual teacher training motions."""
+    import joblib
+
+    selected = set()
+    fields = ("fps", "dof", "root_rot", "root_trans_offset", "pose_aa")
+    for row in panel:
+        key = row["key"]
+        path = Path(row["path"])
+        if (
+            row["split"] != "train"
+            or row["family"] != "floor"
+            or key in selected
+            or key not in data
+            or digest(path) != row["sha256"]
+        ):
+            raise ValueError(f"Unmatched floor training reference: {key}")
+        loaded = joblib.load(path)
+        reference = loaded if "fps" in loaded else loaded[key]
+        if any(not np.array_equal(reference[name], data[key][name]) for name in fields):
+            raise ValueError(f"Teacher training motion differs from SDK reference: {key}")
+        selected.add(key)
+    return selected
+
+
+def prepare(source, teacher, sonic, out, run_id, retain_run=None, balance_groups=False, specialist_panel=None):
     import joblib
 
     from pm01.modalities import load_actor
@@ -91,8 +116,14 @@ def prepare(source, teacher, sonic, out, run_id, retain_run=None, balance_groups
     load_actor(sonic)
     rows = read(source / "data/manifest.json")["clips"]
     data = joblib.load(source / "data/train.pkl", mmap_mode="r")
-    panel = read(source / "knee-training-panel.json")["motions"]
-    selected = {r["key"] for r in rows if r["group"] == "supported_knee"}
+    if specialist_panel is None:
+        panel = read(source / "knee-training-panel.json")["motions"]
+        selected = {r["key"] for r in rows if r["group"] == "supported_knee"}
+    else:
+        if balance_groups:
+            raise ValueError("The knee/ordinary/run loss split requires the supported-knee training group")
+        panel = read(specialist_panel)["motions"]
+        selected = floor_label_keys(panel, data)
     resets = read(source / "floor_resets.json")
     if (
         not selected
@@ -123,17 +154,20 @@ def prepare(source, teacher, sonic, out, run_id, retain_run=None, balance_groups
                 for key in ("data/train.pkl", "data/manifest.json", "floor_resets.json", "contact.json")
             },
         }
+        if specialist_panel is not None:
+            files["specialist-panel.json"] = specialist_panel
         for name, src in files.items():
             shutil.copyfile(src, work / name)
         inputs = list(files)
         if retain_run:
             include_running_reference(work, retain_run, data, rows, selected, resets)
             inputs.append("running_reference.json")
+        label_field = "knee_keys" if specialist_panel is None else "specialist_keys"
         write(
             work / "knee_distillation.json",
             dict(
                 inputs={k: digest(work / k) for k in inputs},
-                knee_keys=sorted(selected),
+                **{label_field: sorted(selected)},
                 **({"loss_groups": ["ordinary", "knee", "run"]} if balance_groups else {}),
                 source_update=step,
                 steps=STEPS,
@@ -192,7 +226,8 @@ def train(work):
     command = env.motion_command
     device = command.motion_ids.device
     keys = list(command.motion_lib.curr_motion_keys)
-    knee = set(plan["knee_keys"])
+    label_field = "specialist_keys" if "specialist_keys" in plan else "knee_keys"
+    selected_keys = set(plan[label_field])
     reset_spec = read(work / "floor_resets.json")
     lengths = command.motion_lib.get_motion_num_steps(torch.arange(len(keys), device=device))
     rest = StationaryFloorStarts(keys, lengths.tolist(), reset_spec["phases"], reset_spec["probability"], device)
@@ -201,12 +236,12 @@ def train(work):
     student = load_actor(work / "inputs/sonic.pt").to(device).requires_grad_(False).eval()
     frozen = deepcopy(student).requires_grad_(False).eval()
     specialist = load_actor(work / "inputs/teacher.pt", student=False).to(device)
-    labels = KneeLabels(command, knee, specialist, frozen).to(device).requires_grad_(False).eval()
+    labels = KneeLabels(command, selected_keys, specialist, frozen).to(device).requires_grad_(False).eval()
     loss_options = {}
     loss_totals = {}
     if "loss_groups" in plan:
         rows = read(work / "data/manifest.json")["clips"]
-        group_by_key = {key: 1 if key in knee else 2 if key == RUN_KEY else 0 for key in keys}
+        group_by_key = {key: 1 if key in selected_keys else 2 if key == RUN_KEY else 0 for key in keys}
         by_id = torch.tensor([group_by_key[key] for key in keys], device=device)
         mass = [sum(r["weight"] for r in rows if group_by_key[r["key"]] == i) for i in range(3)]
         if plan["loss_groups"] != ["ordinary", "knee", "run"] or min(mass) <= 0 or not np.isclose(sum(mass), 1):
@@ -233,7 +268,7 @@ def train(work):
     hashes = {}
     with wandb.init(
         project=cfg.project_name,
-        group="pm01-knee-distill",
+        group="pm01-floor-distill" if "specialist_keys" in plan else "pm01-knee-distill",
         id=plan["run_id"],
         resume="never",
         dir=str(stage),
@@ -273,9 +308,9 @@ def train(work):
                     raise RuntimeError("No physically verified stationary resets")
                 activity = dict(
                     update=step,
-                    keys=sorted(knee),
-                    draws=grouped_counts(draws_by_key, knee),
-                    frames=grouped_counts(by_key, knee),
+                    keys=sorted(selected_keys),
+                    draws=grouped_counts(draws_by_key, selected_keys),
+                    frames=grouped_counts(by_key, selected_keys),
                     motion_draws=draws_by_key,
                     label_frames=by_key,
                     stationary_keys=keys,
@@ -319,6 +354,10 @@ def main():
         prep.add_argument("--" + name, type=Path, required=True)
     prep.add_argument("--run-id", required=True)
     prep.add_argument(
+        "--specialist-panel", type=Path,
+        help="Use the direct teacher on these verified floor training recordings and the parent on the others",
+    )
+    prep.add_argument(
         "--retain-run", type=Path, help="Include the packed 2.2 m/s stride among frozen parent labels"
     )
     prep.add_argument(
@@ -333,7 +372,7 @@ def main():
     run.add_argument("--work", type=Path, required=True)
     a = parser.parse_args()
     if a.mode == "prepare":
-        prepare(a.source, a.teacher, a.sonic, a.work, a.run_id, a.retain_run, a.balance_groups)
+        prepare(a.source, a.teacher, a.sonic, a.work, a.run_id, a.retain_run, a.balance_groups, a.specialist_panel)
     elif a.mode == "verify":
         verify(a.work, completed=a.completed)
     else:
