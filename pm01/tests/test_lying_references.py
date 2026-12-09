@@ -43,6 +43,38 @@ def test_matching_support_requires_both_controllers_in_the_same_start(tmp_path, 
         matching_support(panel, report, inv, teacher, ordinary)
 
 
+def test_extra_recording_needs_a_common_region_and_is_only_added_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01.paths import digest, write
+    from pm01.prepare_lying_teacher import matching_support
+
+    inv, panel, teacher, ordinary, ref = [tmp_path / n for n in ("inventory", "panel", "t", "s", "ref")]
+    for p in (teacher, ordinary, ref):
+        p.write_bytes(p.name.encode())
+    raw = dict(actor="A1", split="train", take="stand_up_lying", mirrored=False,
+               locally_available=True, key="raw", source="g1/raw.csv")
+    write(inv, [raw])
+    motion = dict(key="early", original_key="raw", source=raw["source"], subject=raw["actor"], split="train",
+                  target_support="chest", frames=[0, 75], path=str(ref), sha256=digest(ref))
+    rows = [motion, {**motion, "key": "later", "frames": [5, 75]}]
+    write(panel, dict(motions=rows, inventory_sha256=digest(inv)))
+    cases = [dict(clip=r["key"], seed=s, damping=g, delay_ms=d, controller=m, start_frame=0, switch_tick=None,
+                  floor_start=True, early_peak_nonfoot_weight_fraction=0.40,
+                  early_peak_nonfoot_load_n={"LINK_ELBOW_END_R": 18, "LINK_ELBOW_PITCH_R": 12,
+                                             "LINK_KNEE_PITCH_R": 70})
+             for r in rows for s in (1, 2) for g in ("sdk", "nominal") for d in (0, 20, 40)
+             for m in ("teacher", "sonic")]
+    report = dict(split="train", teacher=digest(teacher), sonic=digest(ordinary), plan=digest(panel),
+                  start_frames=[0], hold_ticks=100, cases=cases)
+    assert matching_support(panel, report, inv, teacher, ordinary) == []
+    selected = matching_support(panel, report, inv, teacher, ordinary, expand_recordings=True)
+    assert [(r["key"], r["paired_regions"]) for r in selected] == [("early", {"elbow": 12})]
+    for r in cases:
+        if r["controller"] == "teacher":
+            r["early_peak_nonfoot_load_n"] = {"LINK_ELBOW_PITCH_R": 20, "LINK_BASE": 80}
+    assert matching_support(panel, report, inv, teacher, ordinary, expand_recordings=True) == []
+
+
 def test_four_windows_from_one_floor_take_keep_distinct_cases(tmp_path, monkeypatch):
     monkeypatch.setenv("PM01_WORK", str(tmp_path))
     from pm01.lying_recovery_review import compare
@@ -57,3 +89,19 @@ def test_four_windows_from_one_floor_take_keep_distinct_cases(tmp_path, monkeypa
     result = compare(report, panel, "teacher", report, "teacher")
     assert result["conditions"] == result["upper_body_holds"] == 4
     assert result["successful_sources"] == ["fallAndGetUp1_subject4.bvh"]
+
+
+def test_regional_hold_comparison_uses_both_panels_and_matched_control(tmp_path, monkeypatch):
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01.lying_recovery_review import improved_floor_panels
+
+    def row(holds, delays):
+        return dict(upper_body_holds=holds, successful_delays=delays,
+                    regional=dict(loaded_holds=holds, holds_by_delay=dict.fromkeys(delays, 1)))
+
+    initial = dict(bones=row(0, []), lafan=row(0, []))
+    new = dict(bones=row(2, [0, 20]), lafan=row(0, []))
+    assert improved_floor_panels(new, initial, initial)
+    assert not improved_floor_panels(new, initial, new)
+    assert not improved_floor_panels(new, initial, dict(bones=row(0, []), lafan=row(1, [20])))
+    assert not improved_floor_panels(dict(bones=row(3, [0]), lafan=row(0, [])), initial, initial)

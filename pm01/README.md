@@ -1529,3 +1529,21 @@ upper-body-loaded starts. Across all 180 matched trials it reached an average
 of 10.85 fewer original recording frames before termination. The new teacher
 run uses the original playback timing.
 [Paired timing comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-lying-timing-20261209)
+
+After 2,400 teacher updates, the simulated PM01 rose and held for two seconds
+in 38/180 trials starting from trained windows, 8/252 from other windows of
+the same recordings, and 0/252 from unused training recordings. The held-out
+BONES person had zero holds in 108 trials at all four checkpoints. The older
+floor panel had zero holds in 36 actual floor starts at each checkpoint.
+The 15 training windows accounted for 11,604,511 control frames and 108,570
+stationary resets. [SDK evaluation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-lying-teacher-sdk-505398)
+
+To reproduce the recording-coverage comparison, use the preparation commands
+above with a fresh output directory and add `--expand-recordings` to
+`pm01.prepare_lying_teacher`. This includes one window from each previously
+unrepresented training recording where both baseline controllers loaded a
+common body region by at least 10% of robot weight in six of twelve matched
+trials. A geometrically close shoulder, for example, can put its weight on
+the elbow. Nine additional recordings qualified. The two runs start with the
+same teacher and optimizer and use the same number of updates. Counts by
+body region can overlap when more than one region carries the robot's weight.

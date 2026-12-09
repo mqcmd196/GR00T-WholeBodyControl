@@ -11,10 +11,11 @@ from omegaconf import OmegaConf
 import torch
 
 from pm01.lying_recovery_references import contact_group, select
+from pm01.lying_recovery_review import loaded_regions
 from pm01.paths import digest, read, write
 
 
-def matching_support(panel, report, inventory, teacher, ordinary):
+def matching_support(panel, report, inventory, teacher, ordinary, *, expand_recordings=False):
     if (report["split"] != "train" or report["teacher"] != digest(teacher) or report["sonic"] != digest(ordinary)
             or report["plan"] != digest(panel) or report["start_frames"] != [0] or report["hold_ticks"] != 100):
         raise ValueError("Expected a paired stationary training evaluation at frame zero")
@@ -24,6 +25,7 @@ def matching_support(panel, report, inventory, teacher, ordinary):
     catalog = {r["key"]: r for r in select(read(inventory)) if r["split"] == "train"}
     motions = {r["key"]: r for r in spec["motions"] if r["split"] == "train"}
     records = defaultdict(dict)
+    regions = defaultdict(dict)
     for row in report["cases"]:
         clip = row["clip"]
         if clip not in motions or row["start_frame"] != 0 or row["switch_tick"] is not None:
@@ -35,6 +37,8 @@ def matching_support(panel, report, inventory, teacher, ordinary):
         group = contact_group(max(loads, key=loads.get)) if loads else None
         records[clip][condition] = (row["floor_start"] and row["early_peak_nonfoot_weight_fraction"] >= 0.10
                                     and motions[clip]["target_support"] == group)
+        if expand_recordings:
+            regions[clip][condition] = loaded_regions(row)
     seeds = {case[0] for cases in records.values() for case in cases}
     conditions = [(s, d, t) for s in seeds for d in ("sdk", "nominal") for t in (0, 20, 40)]
     expected = {(*c, controller) for c in conditions for controller in ("teacher", "sonic")}
@@ -55,10 +59,28 @@ def matching_support(panel, report, inventory, teacher, ordinary):
         candidate = {**row, "paired_loaded": count, "paired_conditions": len(conditions)}
         if span not in best or (count, key) > (best[span]["paired_loaded"], best[span]["key"]):
             best[span] = candidate
-    return sorted(best.values(), key=lambda r: r["key"])
+    chosen = list(best.values())
+    if expand_recordings:
+        represented = {r["source"] for r in chosen}
+        by_take = defaultdict(list)
+        for key, row in motions.items():
+            if row["source"] in represented:
+                continue
+            common = [regions[key][*c, "teacher"].keys() & regions[key][*c, "sonic"].keys()
+                      for c in conditions]
+            count = sum(bool(groups) for groups in common)
+            if 2 * count >= len(conditions):
+                hits = Counter(group for groups in common for group in groups)
+                by_take[row["source"]].append(dict(
+                    **row, paired_loaded=count, paired_conditions=len(conditions),
+                    paired_regions=dict(sorted(hits.items())),
+                ))
+        for candidates in by_take.values():
+            chosen.append(min(candidates, key=lambda r: (-r["paired_loaded"], r["frames"][0], r["key"])))
+    return sorted(chosen, key=lambda r: r["key"])
 
 
-def prepare(args):
+def prepare(args, *, expand_recordings=False):
     target = args.output.resolve()
     if target.exists():
         raise FileExistsError(target)
@@ -71,7 +93,8 @@ def prepare(args):
     if ({r["key"] for r in before if r["split"] == "train"} != lib.keys() or len(before) != len(lib)
             or resets["source_manifest"] != digest(parent / "data/train.pkl")):
         raise ValueError("Parent training references and stationary reset plan differ")
-    new = matching_support(args.panel, read(args.measurements), args.inventory, args.teacher, args.ordinary)
+    new = matching_support(args.panel, read(args.measurements), args.inventory, args.teacher, args.ordinary,
+                           expand_recordings=expand_recordings)
     people = {r["subject"] for r in new}
     if len(people) < 2:
         raise ValueError("Need measured upper-body support from two training people")
@@ -96,8 +119,11 @@ def prepare(args):
             raise ValueError(f"Unexpected reference timing for {k}")
         lib[k] = motion
         weight = 0.25 / (len(people) * len(takes[r["subject"]]) * counts[r["source"]])
-        rows.append(dict(key=k, source=r["source"], subject=r["subject"], split="train",
-                         group=r["target_support"], weight=weight))
+        entry = dict(key=k, source=r["source"], subject=r["subject"], split="train",
+                     group=r["target_support"], weight=weight)
+        if "paired_regions" in r:
+            entry["paired_regions"] = r["paired_regions"]
+        rows.append(entry)
         resets["phases"][k] = [0]
         contact["family"][k] = 2
     if abs(sum(r["weight"] for r in rows) - 1) > 1e-6:
@@ -133,7 +159,8 @@ def prepare(args):
                                          parent_teacher=digest(args.teacher), parent_update=ck["updates"],
                                          training_panel=digest(args.panel), training_measurements=digest(args.measurements),
                                          training_sources=len(counts), training_people=len(people),
-                                         extra_windows=len(new), new_sampling_mass=0.25, updates=args.updates))
+                                         extra_windows=len(new), new_sampling_mass=0.25, updates=args.updates,
+                                         expanded_recordings=sum("paired_regions" in r for r in new)))
         out.rename(target)
 
 
@@ -142,4 +169,8 @@ if __name__ == "__main__":
     for key in ("parent", "inventory", "panel", "measurements", "ordinary", "teacher", "output"):
         p.add_argument("--" + key, required=True, type=Path)
     p.add_argument("--updates", type=int, default=2400)
-    prepare(p.parse_args())
+    p.add_argument("--expand-recordings", action="store_true",
+                   help="Add one measured window per previously unrepresented recording when both "
+                        "controllers load a common upper-body region in at least half of matched trials")
+    args = p.parse_args()
+    prepare(args, expand_recordings=args.expand_recordings)
