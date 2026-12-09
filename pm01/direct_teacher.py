@@ -27,6 +27,7 @@ class DirectTeacher(nn.Module):
         algo_config=None,
         module_dim_dict=None,
         widths=(1024, 512, 256),
+        measured_pelvis=False,
     ):
         super().__init__()
         self.pm_joint_names = list(joint_names)
@@ -47,7 +48,10 @@ class DirectTeacher(nn.Module):
         self.register_buffer("action_scale", torch.tensor(action_scale, dtype=torch.float32))
         assert self.action_offset.shape == self.action_scale.shape == (24,)
         assert (self.action_scale > 0).all()
-        self.network = mlp(780 + 480 + 60 + 90, widths, 24)
+        self.measured_pelvis = measured_pelvis
+        if measured_pelvis:
+            self.register_buffer("pelvis_state_version", torch.tensor(1))
+        self.network = mlp(780 + 480 + 60 + 90 + (2 if measured_pelvis else 0), widths, 24)
         self.transfer_report = dict(
             method="standalone_PM01_direct_reference_teacher",
             source_checkpoint=None,
@@ -102,6 +106,15 @@ class DirectTeacher(nn.Module):
             ],
             -1,
         )
+        if self.measured_pelvis:
+            # Isaac packs the named term into its tokenizer. The SDK supplies it
+            # separately so existing SONIC encoders keep their own input layout.
+            state = ref.get("measured_pelvis_vertical")
+            if state is None:
+                state = obs["measured_pelvis_vertical"]
+            if state.shape != (*shape, 2):
+                raise ValueError("Expected measured pelvis height and vertical velocity")
+            x = torch.cat([x, state], dim=-1)
         return x, q[..., :24]
 
     def forward(self, obs, **kwargs):

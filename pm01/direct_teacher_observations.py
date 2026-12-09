@@ -50,3 +50,10 @@ def root_transforms(env, command_name, non_flatten=False):
     )
     features = root_trajectory_features(positions, rotations)
     return features if non_flatten else features.flatten(1)
+
+
+def measured_pelvis_vertical(env):
+    """World vertical link-origin height above the flat terrain and vertical velocity."""
+    robot = env.scene["robot"]
+    height = robot.data.root_link_pos_w[:, 2] - env.scene.env_origins[:, 2]
+    return torch.stack([height, robot.data.root_link_lin_vel_w[:, 2]], dim=-1)

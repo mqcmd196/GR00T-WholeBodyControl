@@ -37,8 +37,12 @@ def settings():
     )
 
 
-def build(student, env_config=None):
+def build(student, env_config=None, *, measured_pelvis=False):
     cfg = OmegaConf.load(CONFIG / "training.yaml")
+    if measured_pelvis:
+        if student:
+            raise ValueError("Pelvis state is a direct teacher input")
+        cfg.algo.config.actor.backbone.measured_pelvis = True
     if student:
         cfg.algo.config.actor.backbone = OmegaConf.load(CONFIG / "student.yaml")
     return Actor(

@@ -192,7 +192,8 @@ class SDKWalk:
         assert prop.shape == (780,) and token.shape == (631,)
         return {
             k: torch.from_numpy(v.astype(np.float32)).reshape(1, 1, -1)
-            for k, v in [("actor_obs", prop), ("tokenizer", token)]
+            for k, v in [("actor_obs", prop), ("tokenizer", token),
+                         ("measured_pelvis_vertical", np.array([d.xpos[self.base, 2], d.qvel[2]]))]
         }
 
     def errors(self, d, ref, t):

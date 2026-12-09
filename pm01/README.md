@@ -1592,3 +1592,5 @@ To reproduce the attitude diagnosis, pass the original SDK report, its motion pa
 python -m pm01.floor_attitude_review --plan "$FLOOR_PANEL" --teacher "$TEACHER_CHECKPOINT" \
   --report "$STATIONARY_SDK_REPORT" --output "$ATTITUDE_RESULT"
 ```
+
+For the simulation floor-recovery teacher, `python -m pm01.prepare_pelvis_teacher --parent <bilateral-teacher-work> --output <new-work>` prepares a matched trial with two extra inputs, the measured pelvis height above the flat ground (m) and its world vertical velocity (m/s). It starts from the parent's local initial checkpoint, preserves the other weights and Adam moments, and initializes the two input columns and their moments to zero. The training callback verifies height against PhysX and records both input weight norms. The serial SDK obtains these quantities from the floating base during simulation. This experimental direct teacher needs separate unassisted validation before it can supply targets to SONIC.

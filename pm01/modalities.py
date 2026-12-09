@@ -163,10 +163,12 @@ def load_actor(path, *, student=True):
     from pm01.models import build
 
     state = torch.load(Path(path), map_location="cpu", weights_only=True, mmap=True)
-    actor = build(student)
-    actor.load_state_dict(
-        state["policy"] if "policy" in state else state["policy_state_dict"], strict=True
-    )
+    weights = state["policy"] if "policy" in state else state["policy_state_dict"]
+    version = weights.get("actor_module.pelvis_state_version")
+    if version is not None and version.item() != 1:
+        raise ValueError("Unrecognized direct teacher pelvis features")
+    actor = build(student, measured_pelvis=version is not None)
+    actor.load_state_dict(weights, strict=True)
     if "arm_tracking" in state:
         if not student:
             raise ValueError("Wrist-height tracking requires a robot-reference SONIC actor")

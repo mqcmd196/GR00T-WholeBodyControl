@@ -189,3 +189,29 @@ class FloorSupportCallback(FloorStartCallback):
             ))
             self.run.log(dict(update=step, support_reference=sum(counts[0]), support_credited=sum(counts[2])))
         return super().on_step_end(args, state, control, **kw)
+
+
+class PelvisFloorCallback(FloorSupportCallback):
+    """Read back the measured floor teacher inputs and the weights they update."""
+
+    def on_step_end(self, args, state, control, **kw):
+        step = self.offset + state.global_step
+        if step == 1 or step % int(os.environ["PM01_SAVE_EVERY"]) == 0:
+            from pm01.direct_teacher_observations import measured_pelvis_vertical
+
+            env = kw["env"].env
+            actor = kw["model"].policy.actor_module
+            if actor.specs["measured_pelvis_vertical"][2] != (2,):
+                raise RuntimeError("The physical pelvis state is missing from the training tokenizer")
+            measured = measured_pelvis_vertical(env)
+            robot = env.scene["robot"]
+            z = robot.root_physx_view.get_root_transforms()[:, 2] - env.scene.env_origins[:, 2]
+            torch.testing.assert_close(measured[:, 0], z, rtol=0, atol=1e-5)
+            norms = actor.network[0].weight[:, -2:].detach().norm(dim=0)
+            if not torch.isfinite(measured).all() or not torch.isfinite(norms).all() or (norms <= 0).any():
+                raise RuntimeError("Missing physical values or learned pelvis input weights")
+            record = dict(update=step, environments=len(z), ranges=[measured.amin(0).tolist(), measured.amax(0).tolist()],
+                          input_weight_norms=norms.tolist(), physical_height_verified=True)
+            write(self.out / f"pelvis-state-{step}.json", record)
+            self.run.log(dict(update=step, pelvis_height_weight=norms[0].item(), pelvis_speed_weight=norms[1].item()))
+        return super().on_step_end(args, state, control, **kw)
