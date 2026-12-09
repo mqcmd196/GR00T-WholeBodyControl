@@ -246,3 +246,23 @@ class FadingPelvisSupportCallback(PelvisFloorCallback):
         # At the release boundary confirm that the preceding substep's force has cleared.
         self.support.capture_readback = True
         return super().on_step_end(args, state, control, **kw)
+
+
+class FloorLiftCallback(FadingPelvisSupportCallback):
+    """Record the actual COM ascent on low, rising training frames."""
+
+    def on_step_end(self, args, state, control, **kw):
+        step = self.offset + state.global_step
+        if step == 1 or step % int(os.environ["PM01_SAVE_EVERY"]) == 0:
+            tracker = kw["env"].motion_command.pm01_floor_lift
+            active, descending, credited, reached = tracker.counts.tolist()
+            actual, reference, reward = tracker.sums.tolist()
+            if (not 0 < credited <= active or descending + credited > active or reached > active - descending
+                    or tracker.readback is None or not (0 < reward <= credited + .01)):
+                raise RuntimeError("Unexpected physically applied floor lift credit")
+            write(self.out / f"floor-lift-{step}.json", dict(update=step, active=active, descending=descending,
+                  credited=credited, reached=reached, actual_vz_sum=actual, reference_vz_sum=reference,
+                  reward_sum=reward, exercise_active_and_credited=tracker.exercise_counts.tolist(),
+                  velocity_readback_max_error=tracker.readback, since_update=self.offset))
+            self.run.log(dict(update=step, floor_lift_active_frames=active, floor_lift_credit=reward / active))
+        return super().on_step_end(args, state, control, **kw)
