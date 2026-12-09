@@ -1585,3 +1585,10 @@ python -m pm01.mirror_lying_support --parent "$SUPPORT_TEACHER_RUN" --output "$B
 ```
 
 The resulting teacher directory contains the matched initial weights, training data and reset configuration. The per-window physical measurements are in `mirror-loads.json`. The development panel uses the original motion recordings.
+
+To reproduce the attitude diagnosis, pass the original SDK report, its motion panel and the matching direct teacher checkpoint. The replay checks the failure tick, termination reasons, early loaded regions and total attitude error. Angles are in radians. Each tilt or vertical twist component is compared separately to the original squared-angle threshold.
+
+```bash
+python -m pm01.floor_attitude_review --plan "$FLOOR_PANEL" --teacher "$TEACHER_CHECKPOINT" \
+  --report "$STATIONARY_SDK_REPORT" --output "$ATTITUDE_RESULT"
+```
