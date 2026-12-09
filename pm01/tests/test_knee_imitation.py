@@ -166,3 +166,35 @@ def test_grouped_imitation_preserves_loss_mass_despite_different_episode_lengths
         torch.testing.assert_close(measured, expected)
         torch.testing.assert_close(share, expected)
         assert counts.tolist() == [int((ids == i).sum()) for i in range(3)]
+
+
+def test_handoff_bundle_requires_the_measured_weights_and_complete_paired_trials(monkeypatch, tmp_path):
+    import pytest
+
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01.floor_stand_handoff import export_command
+    from pm01.paths import digest, read, write
+
+    parent, rise = tmp_path / "parent.pt", tmp_path / "rise.pt"
+    parent.write_bytes(b"ordinary")
+    rise.write_bytes(b"rising")
+    panel, report, output = tmp_path / "panel.json", tmp_path / "report.json", tmp_path / "command"
+    write(panel, {"motions": [{"key": c, "subject": c, "split": "validation"} for c in ("A", "B")]})
+    cases = [
+        dict(clip=c, seed=0, damping=d, delay_ms=ms, controller=n, start_frame=0,
+             floor_start=True, source_recovered=True, strict_hold=n == "student_handoff",
+             source_ticks=50, switch_tick=50, hold_ticks=100, upright_feet_only_ticks=100, max_drift_m=0.1)
+        for c in ("A", "B") for d in ("nominal", "sdk") for ms in (0, 20, 40) for n in ("sonic", "student_handoff")
+    ]
+    result = dict(sonic=digest(parent), rise_sonic=digest(rise), plan=digest(panel), split="validation", hold_ticks=100)
+    write(report, dict(**result, cases=cases[:-1]))
+    with pytest.raises(ValueError, match="complete paired"):
+        export_command(output, panel, report, parent, rise)
+    assert not output.exists()
+    write(report, dict(**result, cases=cases))
+    export_command(output, panel, report, parent, rise)
+    export_command(output, panel, report, parent, rise)
+    assert read(output / "manifest.json")["command_holds"] == 12
+    rise.write_bytes(b"different")
+    with pytest.raises(ValueError, match="weights and validation panel"):
+        export_command(output, panel, report, parent, rise)

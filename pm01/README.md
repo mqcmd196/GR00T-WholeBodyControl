@@ -1385,3 +1385,25 @@ running labels their respective training-catalog shares of the imitation loss.
 The recordings, sampling probabilities and episode lengths are preserved.
 The training logs contain actual action frame counts and effective loss
 shares. [Running-retention student training](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-knee-run-replay-20261209)
+
+On a validation panel, add `--export-command "$KNEE_COMMAND"` to the paired
+`pm01.floor_stand_handoff` command to package the two measured SONIC weights
+and the SDK results. Use `--controllers sonic student_handoff` and frame zero.
+The export checks paired physical trials, support and two-second holds across
+people and delays. The resulting directory contains `standing.pt`,
+`knee-rise.pt`, `validation.json` and a hash manifest.
+
+Add `--walk-after-rise` in `pm01.sim` to request a further three seconds of
+forward walking from the command bundle’s walking bank. The controller
+receives this command only after the measured standing hold. The output
+records whether a collision-checked transition was available, whether the
+ordinary SONIC finished the walk, the physical forward displacement and the
+lateral error. A pass requires at least half of the planned forward distance
+and at most 0.30 m lateral error, with a minimum planned distance of 0.30 m.
+For a paired panel use `--walking-bank "$COMMAND_BUNDLE/references/walking.npz"`
+on `pm01.floor_stand_handoff`. Across six development recordings, the ordinary
+SONIC completed the rise, hold and walk in 11/72 conditions. The knee command
+completed 37/72, gaining 31 conditions and losing five. With two additional
+initial states on the same recordings, the counts were 11/72 and 25/72.
+Every successful two-second hold led to a completed three-second walk.
+[SDK rollouts and paired counts](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-knee-walking-501875)

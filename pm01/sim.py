@@ -32,10 +32,13 @@ def run(args):
             with tempfile.TemporaryDirectory() as tmp:
                 refs = build_references(cfg, Path(tmp), {args.key: source})
         actors = {"student_handoff": (load_actor(args.rise_policy), load_actor(args.policy))}
-        cases = next(stationary_cases(cfg, refs, actors, [args.seed], [0]))
+        bank = args.work / "references/walking.npz" if getattr(args, "walk_after_rise", False) else None
+        cases = next(stationary_cases(cfg, refs, actors, [args.seed], [0], walking_bank=bank))
         write(args.output, dict(mode=args.mode, clip=args.key, policy_sha256=digest(args.policy),
                                 rise_policy_sha256=digest(args.rise_policy), library_sha256=digest(args.library),
-                                cases=cases))
+                                cases=cases, **({"walking_bank_sha256": digest(bank)} if bank else {})))
+        if bank:
+            print(f"Completed forward walking after the hold: {sum(r['walk_passed'] for r in cases)}/{len(cases)}")
         print(f"Knee rise and two-second standing hold: {sum(r['strict_hold'] for r in cases)}/{len(cases)}")
         return
     actor = load_actor(args.policy, student=not direct_teacher)
@@ -275,6 +278,7 @@ def main():
         help="Evaluate a direct-reference teacher in robot or planner mode",
     )
     p.add_argument("--mode", choices=["robot", "smpl", "vr", "planner", "knee-rise"], required=True)
+    p.add_argument("--walk-after-rise", action="store_true", help="Request three seconds of forward walking after the measured standing hold")
     p.add_argument("--rise-policy", type=Path, help="SONIC checkpoint for a knee-rise command")
     p.add_argument("--key")
     p.add_argument("--library", type=Path)
@@ -334,6 +338,8 @@ def main():
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
+    if args.walk_after_rise and args.mode != "knee-rise":
+        p.error("--walk-after-rise applies to knee-rise mode")
     if bool(args.rise_policy) != (args.mode == "knee-rise"):
         p.error("--rise-policy is required in knee-rise mode")
     if args.mode == "knee-rise" and (not args.key or not args.library):
