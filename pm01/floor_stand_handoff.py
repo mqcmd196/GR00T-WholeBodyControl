@@ -126,61 +126,76 @@ def measure_hold(sdk, cfg, controller, ref, delay_ms):
 
 
 @torch.inference_mode()
-def run(args):
-    torch.set_num_threads(1)
-    cfg = settings()
+def stationary_cases(cfg, refs, actors, seeds, frames):
+    """Yield paired physical results for one reference and start frame at a time."""
+    if not frames or min(frames) < 0 or len(set(frames)) != len(frames):
+        raise ValueError("Expected distinct nonnegative start frames")
     sdk = StandingProbe(cfg)
     nominal = sdk.kd.copy()
     clamp = OmegaConf.load(
         SDK / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml"
     ).joint_override_converter_param.damping_clamp
+    evaluated = False
+    for key, source in refs.items():
+        for start in frames:
+            if start >= len(source["future"]):
+                continue
+            original = remaining_reference(source, start)
+            boundary = len(original["future"])
+            ref = final_pose_hold(original)
+            cases = []
+            for seed in seeds:
+                sdk.seed = seed
+                for damping in ("sdk", "nominal"):
+                    sdk.kd = nominal.clip(*clamp) if damping == "sdk" else nominal
+                    for ms in (0, 20, 40):
+                        for name, models in actors.items():
+                            controller = StandHandoff(*models, boundary)
+                            metrics = measure_hold(sdk, cfg, controller, ref, ms)
+                            cases.append(dict(clip=key, start_frame=start, seed=seed, damping=damping,
+                                              delay_ms=ms, controller=name, **metrics))
+            evaluated = True
+            yield cases
+    if not evaluated:
+        raise ValueError("No recording contains any of the requested start frames")
+
+
+@torch.inference_mode()
+def run(args):
+    torch.set_num_threads(1)
+    cfg = settings()
     general = load_actor(args.sonic)
-    teacher = load_actor(args.teacher, student=False)
-    actors = {"sonic": (general, None), "teacher": (teacher, None), "handoff": (teacher, general)}
+    rise_sonic = getattr(args, "rise_sonic", None)
+    if rise_sonic:
+        rise = load_actor(rise_sonic)
+        actors = {"sonic": (general, None), "student": (rise, None), "student_handoff": (rise, general)}
+        weights = dict(rise_sonic=digest(rise_sonic))
+    else:
+        teacher = load_actor(args.teacher, student=False)
+        actors = {"sonic": (general, None), "teacher": (teacher, None), "handoff": (teacher, general)}
+        weights = dict(teacher=digest(args.teacher))
+    selected = {name: actors[name] for name in (args.controllers or actors)}
     plan = [r for r in read(args.plan)["motions"] if r["split"] == args.split]
     if not plan or len({r["key"] for r in plan}) != len(plan):
         raise ValueError("Expected a nonempty panel with distinct recordings")
     refs = load_floor_references(cfg, plan)
-
-    result = dict(
-        sonic=digest(args.sonic),
-        teacher=digest(args.teacher),
-        plan=digest(args.plan),
-        split=args.split,
-        hold_ticks=HOLD_TICKS,
-        cases=[],
-    )
     frames = getattr(args, "start_frames", [0])
-    if not frames or min(frames) < 0 or len(set(frames)) != len(frames):
-        raise ValueError("Expected distinct nonnegative start frames")
-    trials = [(r, start) for r in plan for start in frames if start < len(refs[r["key"]]["future"])]
-    if not trials:
-        raise ValueError("No recording contains any of the requested start frames")
-    result["start_frames"] = frames
-    for r, start in trials:
-        original = remaining_reference(refs[r["key"]], start)
-        boundary = len(original["future"])
-        ref = final_pose_hold(original)
-        for seed in args.seeds:
-            sdk.seed = seed
-            for damping in ("sdk", "nominal"):
-                sdk.kd = nominal.clip(*clamp) if damping == "sdk" else nominal
-                for ms in (0, 20, 40):
-                    for name in args.controllers:
-                        controller = StandHandoff(*actors[name], boundary)
-                        metrics = measure_hold(sdk, cfg, controller, ref, ms)
-                        result["cases"].append(
-                            dict(clip=r["key"], start_frame=start, seed=seed, damping=damping,
-                                 delay_ms=ms, controller=name, **metrics)
-                        )
+    result = dict(sonic=digest(args.sonic), **weights, plan=digest(args.plan), split=args.split,
+                  hold_ticks=HOLD_TICKS, cases=[], start_frames=frames)
+    ordered = {r["key"]: refs[r["key"]] for r in plan}
+    for cases in stationary_cases(cfg, ordered, selected, args.seeds, frames):
+        result["cases"].extend(cases)
         write(args.output.with_suffix(".partial.json"), result)
     write(args.output, result)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for field in ("plan", "sonic", "teacher", "output"):
+    for field in ("plan", "sonic", "output"):
         parser.add_argument("--" + field, required=True, type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--teacher", type=Path)
+    source.add_argument("--rise-sonic", type=Path, help="SONIC checkpoint for the rising phase")
     parser.add_argument(
         "--start-frames", type=int, nargs="+", default=[0],
         help="Replay the remaining recording from rest at each in-range 50 Hz frame",
@@ -190,10 +205,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--controllers",
         nargs="+",
-        choices=("sonic", "teacher", "handoff"),
-        default=["sonic", "teacher", "handoff"],
+        choices=("sonic", "teacher", "handoff", "student", "student_handoff"),
     )
     args = parser.parse_args()
+    allowed = ("sonic", "student", "student_handoff") if args.rise_sonic else ("sonic", "teacher", "handoff")
+    if args.controllers is None:
+        args.controllers = list(allowed)
+    elif not set(args.controllers) <= set(allowed):
+        parser.error(f"Available controllers for this set of weights are {', '.join(allowed)}")
     if (
         min(args.seeds) < 0
         or len(set(args.seeds)) != len(args.seeds)

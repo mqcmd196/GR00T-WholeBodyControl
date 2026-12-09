@@ -73,7 +73,7 @@ def grouped_counts(per_motion, knee_keys):
     return [ordinary, *(per_motion[key] for key in sorted(knee_keys))]
 
 
-def prepare(source, teacher, sonic, out, run_id, retain_run=None):
+def prepare(source, teacher, sonic, out, run_id, retain_run=None, balance_groups=False):
     import joblib
 
     from pm01.modalities import load_actor
@@ -81,6 +81,8 @@ def prepare(source, teacher, sonic, out, run_id, retain_run=None):
     source = source.resolve(strict=True)
     if out.exists() or not run_id or "/" in run_id:
         raise ValueError("Use a fresh output directory and a distinct W&B run ID")
+    if balance_groups and not retain_run:
+        raise ValueError("Balancing knee, ordinary and running labels requires a running reference")
     state = torch.load(teacher, map_location="cpu", weights_only=True, mmap=True)
     step = state["updates"]
     if step < 1 or digest(teacher) != digest(source / "teacher" / f"update-{step}.pt"):
@@ -132,6 +134,7 @@ def prepare(source, teacher, sonic, out, run_id, retain_run=None):
             dict(
                 inputs={k: digest(work / k) for k in inputs},
                 knee_keys=sorted(selected),
+                **({"loss_groups": ["ordinary", "knee", "run"]} if balance_groups else {}),
                 source_update=step,
                 steps=STEPS,
                 seed=SEED,
@@ -199,6 +202,20 @@ def train(work):
     frozen = deepcopy(student).requires_grad_(False).eval()
     specialist = load_actor(work / "inputs/teacher.pt", student=False).to(device)
     labels = KneeLabels(command, knee, specialist, frozen).to(device).requires_grad_(False).eval()
+    loss_options = {}
+    loss_totals = {}
+    if "loss_groups" in plan:
+        rows = read(work / "data/manifest.json")["clips"]
+        group_by_key = {key: 1 if key in knee else 2 if key == RUN_KEY else 0 for key in keys}
+        by_id = torch.tensor([group_by_key[key] for key in keys], device=device)
+        mass = [sum(r["weight"] for r in rows if group_by_key[r["key"]] == i) for i in range(3)]
+        if plan["loss_groups"] != ["ordinary", "knee", "run"] or min(mass) <= 0 or not np.isclose(sum(mass), 1):
+            raise ValueError("Invalid three-group imitation objective")
+        loss_options = dict(
+            group_ids=lambda: by_id[command.motion_ids.long()],
+            group_mass=torch.tensor(mass, dtype=torch.float32, device=device),
+        )
+        loss_totals = {name: dict(frames=0, weight_sum=0.0) for name in plan["loss_groups"]}
     decoder = student.actor_module.decoders["g1_dyn"].module
     for layer in (decoder[-3], decoder[-1]):
         if not isinstance(layer, nn.Linear):
@@ -233,8 +250,12 @@ def train(work):
                 teacher_envs,
                 teacher_probability=prob,
                 pack_tokenizer=pack_reference_tokenizer,
+                **loss_options,
             )
             run.log(dict(update=step, **metrics))
+            for i, totals in enumerate(loss_totals.values()):
+                totals["frames"] += metrics[f"group_{i}_frames"]
+                totals["weight_sum"] += metrics[f"group_{i}_loss_share"] * metrics["labeled_states"]
             if step == 1 or step in STEPS:
                 frames = labels.frames.tolist()
                 by_key = dict(zip(keys, frames, strict=True))
@@ -261,6 +282,11 @@ def train(work):
                     stationary_counts=rest.counts.tolist(),
                     physics=rest.verified,
                 )
+                if loss_totals:
+                    actual_groups = [sum(v for k, v in by_key.items() if group_by_key[k] == i) for i in range(3)]
+                    if actual_groups != [t["frames"] for t in loss_totals.values()]:
+                        raise RuntimeError("Loss group assignments disagree with actual actuator frames")
+                    activity["loss_groups"] = loss_totals
                 write(stage / f"activity-{step}.json", activity)
                 running_metrics = {}
                 if RUN_KEY in by_key:
@@ -295,6 +321,11 @@ def main():
     prep.add_argument(
         "--retain-run", type=Path, help="Include the packed 2.2 m/s stride among frozen parent labels"
     )
+    prep.add_argument(
+        "--balance-groups",
+        action="store_true",
+        help="Weight each rollout loss by the training catalog masses of ordinary, knee and running motions",
+    )
     check = sub.add_parser("verify")
     check.add_argument("--completed", action="store_true")
     check.add_argument("--work", type=Path, required=True)
@@ -302,7 +333,7 @@ def main():
     run.add_argument("--work", type=Path, required=True)
     a = parser.parse_args()
     if a.mode == "prepare":
-        prepare(a.source, a.teacher, a.sonic, a.work, a.run_id, a.retain_run)
+        prepare(a.source, a.teacher, a.sonic, a.work, a.run_id, a.retain_run, a.balance_groups)
     elif a.mode == "verify":
         verify(a.work, completed=a.completed)
     else:

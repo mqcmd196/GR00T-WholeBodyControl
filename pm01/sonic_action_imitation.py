@@ -4,6 +4,20 @@ import torch
 from torch.nn.functional import smooth_l1_loss
 
 
+def rollout_weights(groups, mass):
+    """Give each represented group its configured share of the rollout's mean loss."""
+    if groups.ndim != 1 or groups.dtype != torch.long or groups.numel() == 0:
+        raise ValueError("Expected one integer group per captured state")
+    if mass.ndim != 1 or not torch.isfinite(mass).all() or not (mass > 0).all():
+        raise ValueError("Invalid imitation loss group mass")
+    if groups.min() < 0 or groups.max() >= len(mass):
+        raise ValueError("Training state has no configured imitation group")
+    counts = torch.bincount(groups, minlength=len(mass))
+    observed_mass = mass * (counts > 0)
+    share = observed_mass / observed_mass.sum()
+    return (share * len(groups) / counts.clamp_min(1))[groups], counts, share
+
+
 def train_rollout(
     env,
     teacher,
@@ -16,6 +30,8 @@ def train_rollout(
     steps=24,
     minibatch_size=2048,
     pack_tokenizer=None,
+    group_ids=None,
+    group_mass=None,
 ):
     """Keep the controller fixed for each episode, and label every training state."""
     if not 0 <= teacher_probability <= 1 or steps < 1 or minibatch_size < 1:
@@ -25,6 +41,9 @@ def train_rollout(
     if teacher.max_rollout_history != 1 or student.max_rollout_history != 1:
         raise ValueError("Policy observation histories must be supplied by the environment")
     states = {key: [] for key in ("actor_obs", "tokenizer")}
+    if (group_ids is None) != (group_mass is None):
+        raise ValueError("Provide both the loss group assignment and its target mass")
+    groups = []
     targets = []
     teacher_decisions = 0
     with torch.no_grad():
@@ -45,6 +64,11 @@ def train_rollout(
             for key, value in state.items():
                 states[key].append(value)
             targets.append(target)
+            if group_ids is not None:
+                current = group_ids()
+                if current.shape != teacher_envs.shape:
+                    raise ValueError("Expected one group for each active environment")
+                groups.append(current.detach().clone())
             raw_obs, _, terminated, truncated, _ = env.env.step(actions)
             obs = env.process_raw_obs(raw_obs, pack_tokenizer is None)
             done = terminated | truncated
@@ -53,11 +77,22 @@ def train_rollout(
 
     data = {key: torch.cat(values) for key, values in states.items()}
     labels = torch.cat(targets)
+    weights = None
+    group_metrics = {}
+    if groups:
+        weights, counts, shares = rollout_weights(torch.cat(groups), group_mass)
+        for i, (count, share) in enumerate(zip(counts.tolist(), shares.tolist(), strict=True)):
+            group_metrics[f"group_{i}_frames"] = count
+            group_metrics[f"group_{i}_loss_share"] = share
     shuffled = torch.randperm(len(labels), device=labels.device)
     loss_sum = labels.new_zeros(())
     for indices in shuffled.split(minibatch_size):
         prediction = student({key: value[indices] for key, value in data.items()}).squeeze(1)
-        loss = smooth_l1_loss(prediction, labels[indices])
+        if weights is None:
+            loss = smooth_l1_loss(prediction, labels[indices])
+        else:
+            per_state = smooth_l1_loss(prediction, labels[indices], reduction="none").mean(dim=-1)
+            loss = (per_state * weights[indices]).mean()
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(student.parameters(), 1.0, error_if_nonfinite=True)
@@ -67,5 +102,6 @@ def train_rollout(
         "imitation_loss": (loss_sum / len(labels)).item(),
         "teacher_control_fraction": (teacher_decisions / len(labels)).item(),
         "labeled_states": len(labels),
+        **group_metrics,
     }
     return obs, teacher_envs, metrics

@@ -153,3 +153,16 @@ def test_running_review_keeps_unevaluated_perturbations_separate(tmp_path, monke
     assert set(result["checkpoints"]) == {"400", "600"}
     for checks in result["checkpoints"].values():
         assert checks["sustained"] == 2 and checks["perturbed_evaluated"] == 0
+
+
+def test_grouped_imitation_preserves_loss_mass_despite_different_episode_lengths():
+    from pm01.sonic_action_imitation import rollout_weights
+
+    mass = torch.tensor([0.60, 0.25, 0.15])
+    for ids, expected in [([2, 0, 1, 2, 2, 2, 2], mass), ([0, 0, 2], torch.tensor([0.8, 0.0, 0.2]))]:
+        ids = torch.tensor(ids)
+        weights, counts, share = rollout_weights(ids, mass)
+        measured = torch.zeros(3).scatter_add_(0, ids, weights) / len(ids)
+        torch.testing.assert_close(measured, expected)
+        torch.testing.assert_close(share, expected)
+        assert counts.tolist() == [int((ids == i).sum()) for i in range(3)]

@@ -1340,3 +1340,48 @@ selected and final students. Each student first runs the 30-second command in
 six drive/delay conditions. Passing all six triggers 24 further trials from
 perturbed standing poses. The report records how many perturbations were
 actually evaluated. These trials reuse the training gait.
+
+### An explicit knee-rise command in SDK simulation
+
+To start at rest on a knee-rise reference and finish under the ordinary SONIC
+controller, supply both SONIC checkpoints. The rising controller acts until the
+reference ends. The SDK switches to the ordinary controller if the robot has
+risen from floor support and spent the last 25 control frames on its feet.
+The simulation continues for two seconds with the same physical state,
+observation history and command-delay queue. A successful hold requires all
+100 frames upright on the feet and at most 0.20 m of horizontal drift.
+
+```bash
+python -m pm01.sim --work "$COMMAND_BUNDLE" --mode knee-rise \
+  --policy "$KNEE_COMMAND/standing.pt" --rise-policy "$KNEE_COMMAND/knee-rise.pt" \
+  --key "$CLIP_KEY" --library "$REFERENCE_LIBRARY" --seed 0 --output knee-rise.json
+```
+
+The library may contain a named set of packed PM01 motions or a single packed
+reference. The output includes both checkpoint hashes, the reference hash, the
+handover frame, support and standing duration for all six drive/delay conditions.
+To score a panel, use `pm01.floor_stand_handoff --rise-sonic "$RISE_POLICY"
+--sonic "$ORDINARY_POLICY" --controllers sonic student student_handoff` with
+the existing panel, split, seed and output arguments.
+
+With the new running-retention student at update 400, this command rose and
+held for two seconds in 37/72 development conditions and 25/72 trials with
+two further initial poses on the same six recordings. The ordinary controller
+alone held in 11/72 in each group. On the separate floor panel the command
+held in 0/72, with 36 actual floor starts. The single student tracked 446/612
+ordinary conditions, including 56/96 LAFAN walking conditions. The ordinary
+controller tracked 447/612 and 59/96 respectively. Five-point tracking and
+simulated PICO fell from 77/96 and 79/90 to 71/96 and 71/90. Three-point
+tracking improved from 48/96 to 51/96. The original decoder continues to
+serve ordinary modes. [SDK command, tracking and braking evaluation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-knee-run-command-review-501875)
+
+During this distillation, the new straight-run reference supplied 6,499,805
+of 14,745,600 action labels (44.1%) at a 15% motion sampling probability.
+Straight running passed all six drive/delay combinations and all 24 perturbed
+starts. The turn, slow, stop and restart sequence passed 5/6 conditions. For a
+controlled training comparison, use `--balance-groups` with `--retain-run`
+when preparing a fresh trial. Each rollout then gives ordinary, knee and
+running labels their respective training-catalog shares of the imitation loss.
+The recordings, sampling probabilities and episode lengths are preserved.
+The training logs contain actual action frame counts and effective loss
+shares. [Running-retention student training](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-knee-run-replay-20261209)

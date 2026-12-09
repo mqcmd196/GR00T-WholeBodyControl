@@ -19,6 +19,25 @@ def run(args):
 
     torch.set_num_threads(args.threads)
     direct_teacher = getattr(args, "direct_teacher", False)
+    if args.mode == "knee-rise":
+        from pm01.floor_stand_handoff import stationary_cases
+
+        cfg = settings()
+        source = joblib.load(args.library, mmap_mode="r")
+        if "fps" not in source and "reference" not in source:
+            source = source[args.key]
+        if "reference" in source:
+            refs = {args.key: source["reference"]}
+        else:
+            with tempfile.TemporaryDirectory() as tmp:
+                refs = build_references(cfg, Path(tmp), {args.key: source})
+        actors = {"student_handoff": (load_actor(args.rise_policy), load_actor(args.policy))}
+        cases = next(stationary_cases(cfg, refs, actors, [args.seed], [0]))
+        write(args.output, dict(mode=args.mode, clip=args.key, policy_sha256=digest(args.policy),
+                                rise_policy_sha256=digest(args.rise_policy), library_sha256=digest(args.library),
+                                cases=cases))
+        print(f"Knee rise and two-second standing hold: {sum(r['strict_hold'] for r in cases)}/{len(cases)}")
+        return
     actor = load_actor(args.policy, student=not direct_teacher)
     cfg = settings()
     sdk = SDKWalk(cfg)
@@ -255,7 +274,8 @@ def main():
         "--direct-teacher", action="store_true",
         help="Evaluate a direct-reference teacher in robot or planner mode",
     )
-    p.add_argument("--mode", choices=["robot", "smpl", "vr", "planner"], required=True)
+    p.add_argument("--mode", choices=["robot", "smpl", "vr", "planner", "knee-rise"], required=True)
+    p.add_argument("--rise-policy", type=Path, help="SONIC checkpoint for a knee-rise command")
     p.add_argument("--key")
     p.add_argument("--library", type=Path)
     p.add_argument("--smpl", type=Path)
@@ -314,6 +334,11 @@ def main():
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
+    if bool(args.rise_policy) != (args.mode == "knee-rise"):
+        p.error("--rise-policy is required in knee-rise mode")
+    if args.mode == "knee-rise" and (not args.key or not args.library):
+        p.error("Knee-rise mode requires a reference key and library")
+
     if (args.planner_gait or args.planner_height is not None) and (args.mode != "planner" or args.native_gait or args.run_reference):
         p.error("Planner gait and height apply to the released planner in planner mode")
     if bool(args.native_gait) != bool(args.native_prior):
