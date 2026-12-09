@@ -118,6 +118,7 @@ def test_floor_exercise_sources_stay_in_training_and_require_paired_regional_loa
                {**base, "key": "wrong_direction", "take": "idle_to_crawl_idle_001"},
                {**base, "key": "reflected", "mirrored": True}]
     assert select(catalog, "floor-exercise-train") == [base]
+    assert select(catalog, "floor-exercise-validation") == [catalog[1]]
     assert select(catalog) == []
     rows = [dict(key="early", source=base["source"], frames=[4, 90], target_support="chest"),
             dict(key="late", source=base["source"], frames=[10, 90], target_support="chest")]

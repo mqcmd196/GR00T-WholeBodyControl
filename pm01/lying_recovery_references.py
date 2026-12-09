@@ -25,8 +25,11 @@ def converter():
     return Retargeter()
 
 
+EXERCISE_SPLITS = {"floor-exercise-train": "train", "floor-exercise-validation": "validation"}
+
+
 def select(inventory, profile="lying"):
-    if profile not in ("lying", "floor-exercise-train"):
+    if profile != "lying" and profile not in EXERCISE_SPLITS:
         raise ValueError(f"Unknown recording profile {profile}")
     people = {}
     rows = []
@@ -38,8 +41,8 @@ def select(inventory, profile="lying"):
         if r["split"] not in ("train", "validation") or r["mirrored"] or not r["locally_available"]:
             continue
         take = r["take"].lower()
-        if profile == "floor-exercise-train":
-            if r["split"] != "train" or not take.startswith(("crawl_idle_to_idle_", "push_up_stop_", "burpee_")):
+        if profile in EXERCISE_SPLITS:
+            if r["split"] != EXERCISE_SPLITS[profile] or not take.startswith(("crawl_idle_to_idle_", "push_up_stop_", "burpee_")):
                 continue
         elif "stand_up_lying" not in take:
             continue
@@ -95,8 +98,9 @@ def prepare(inventory, bones, output, workers, supports, profile="lying"):
     if output.exists():
         raise FileExistsError(output)
     rows = select(read(inventory), profile)
-    if workers < 1 or not any(r["split"] == "train" for r in rows):
-        raise ValueError("Expected training recordings and at least one worker")
+    required_split = EXERCISE_SPLITS.get(profile, "train")
+    if workers < 1 or not any(r["split"] == required_split for r in rows):
+        raise ValueError(f"Expected {required_split} recordings and at least one worker")
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as tmp:
@@ -123,7 +127,7 @@ if __name__ == "__main__":
     for name in ("inventory", "bones", "output"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--workers", type=int, default=2)
-    p.add_argument("--profile", choices=("lying", "floor-exercise-train"), default="lying")
+    p.add_argument("--profile", choices=("lying", *EXERCISE_SPLITS), default="lying")
     groups = ("elbow", "hip_or_torso", "shoulder", "chest")
     p.add_argument("--supports", nargs="+", choices=groups, default=groups)
     a = p.parse_args()
