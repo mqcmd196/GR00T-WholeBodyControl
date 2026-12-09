@@ -159,6 +159,60 @@ def tracking(policy, library, catalog, output):
     }
 
 
+def review_running(work, output, bundle):
+    """Score the selected and final students on the same running reference used for retention."""
+    from pm01.run_course import prepare_course
+
+    reference = bundle / "references/run-2p2.npz"
+    training = read(work / "running_reference.json")
+    reference_hash = digest(reference)
+    if reference_hash != training["source_sha256"]:
+        raise ValueError("The command bundle and training run used different running references")
+    evaluation = read(output / "evaluation.json")
+    complete = read(work / "distill/complete.json")
+    last = complete["updates"]
+    selected = evaluation["selected"]
+    results = {}
+    for step in sorted({last, selected or last}):
+        checkpoint = work / f"distill/update-{step}.pt"
+        sha = digest(checkpoint)
+        if sha != complete["checkpoints"][str(step)] or sha != evaluation["milestones"][str(step)]["sha256"]:
+            raise ValueError("Running and knee evaluations need the same student checkpoint")
+        folder = output / f"speed-{step}"
+        folder.mkdir(exist_ok=True)
+        prepare_course(bundle, checkpoint, reference, folder / "course.json")
+        audit = folder / f"course-audit-{sha[:12]}-{reference_hash[:12]}"
+        baseline = read(audit / "baseline.json")
+        actual = {(r["damping"], r["delay_ms"]) for r in baseline["cases"]}
+        expected = {(d, ms) for d in ("nominal", "sdk") for ms in (0, 20, 40)}
+        if (
+            baseline["policy_sha256"] != sha
+            or baseline["packed_reference_sha256"] != reference_hash
+            or len(baseline["cases"]) != 6
+            or actual != expected
+        ):
+            raise ValueError("Incomplete or mismatched running evaluation")
+        decision = read(audit / "decision.json")
+        results[step] = dict(
+            sustained=sum(r["completed"] and r["sustained_2mps"] for r in baseline["cases"]),
+            conditions=6,
+            perturbed_passed=decision.get("passed", 0),
+            perturbed_evaluated=decision.get("conditions", 0),
+            accepted=decision["accepted"],
+            baseline_sha256=digest(audit / "baseline.json"),
+            decision_sha256=digest(audit / "decision.json"),
+        )
+    write(
+        output / "running-evaluation.json",
+        dict(
+            selected=selected,
+            final=last,
+            training_reference_sha256=reference_hash,
+            checkpoints=results,
+        ),
+    )
+
+
 def review(a):
     w = a.work
     p = w / "inputs/sonic.pt"
@@ -240,7 +294,12 @@ if __name__ == "__main__":
     parser.add_argument(
         "--export-controller", type=Path, help="Publish the passing SDK robot-reference student here"
     )
+    parser.add_argument(
+        "--command-bundle", type=Path, help="Score a running-retention trial on its command bundle"
+    )
     args = parser.parse_args()
     review(args)
+    if args.command_bundle:
+        review_running(args.work, args.output, args.command_bundle)
     if args.export_controller:
         export_selected(args.work, args.output / "evaluation.json", args.export_controller)

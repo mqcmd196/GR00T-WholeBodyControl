@@ -1334,3 +1334,9 @@ labels. It gives that reference 20% of the ordinary-motion sampling mass and
 preserves each knee clip’s sampling probability. The training logs record
 actual draws and control frames for each reference. Run the same motion,
 tracking and speed panels before selecting a shared controller.
+For a trial prepared with `--retain-run`, add `--command-bundle "$COMMAND_BUNDLE"`
+to `pm01.knee_student_review`. It writes `sdk/running-evaluation.json` for the
+selected and final students. Each student first runs the 30-second command in
+six drive/delay conditions. Passing all six triggers 24 further trials from
+perturbed standing poses. The report records how many perturbations were
+actually evaluated. These trials reuse the training gait.

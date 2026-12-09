@@ -108,3 +108,48 @@ def test_reverse_floor_windows_need_standing_before_the_deepest_low_pose():
     assert lowering_span(height, up) == (0, 224)
     up[20] = 0.5
     assert lowering_span(height, up) is None
+
+
+def test_running_review_keeps_unevaluated_perturbations_separate(tmp_path, monkeypatch):
+    monkeypatch.setenv("PM01_WORK", str(tmp_path))
+    from pm01 import run_course
+    from pm01.knee_student_review import review_running
+    from pm01.paths import digest, read, write
+
+    work = tmp_path / "training"
+    output = tmp_path / "sdk"
+    bundle = tmp_path / "bundle"
+    reference = bundle / "references/run-2p2.npz"
+    reference.parent.mkdir(parents=True)
+    reference.write_bytes(b"packed reference")
+    write(work / "running_reference.json", {"source_sha256": digest(reference)})
+    (work / "distill").mkdir()
+    hashes = {}
+    for step in (400, 600):
+        p = work / f"distill/update-{step}.pt"
+        p.write_bytes(str(step).encode())
+        hashes[str(step)] = digest(p)
+    write(work / "distill/complete.json", {"updates": 600, "checkpoints": hashes})
+    write(
+        output / "evaluation.json", {"selected": 400, "milestones": {k: {"sha256": v} for k, v in hashes.items()}}
+    )
+
+    def fake_course(bundle, policy, ref, target):
+        folder = target.parent / f"course-audit-{digest(policy)[:12]}-{digest(ref)[:12]}"
+        cases = [
+            dict(damping=d, delay_ms=ms, completed=True, sustained_2mps=ms == 40)
+            for d in ("nominal", "sdk")
+            for ms in (0, 20, 40)
+        ]
+        write(
+            folder / "baseline.json",
+            dict(policy_sha256=digest(policy), packed_reference_sha256=digest(ref), cases=cases),
+        )
+        write(folder / "decision.json", dict(accepted=False, stage="baseline"))
+
+    monkeypatch.setattr(run_course, "prepare_course", fake_course)
+    review_running(work, output, bundle)
+    result = read(output / "running-evaluation.json")
+    assert set(result["checkpoints"]) == {"400", "600"}
+    for checks in result["checkpoints"].values():
+        assert checks["sustained"] == 2 and checks["perturbed_evaluated"] == 0
