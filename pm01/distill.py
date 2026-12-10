@@ -86,6 +86,7 @@ def train(teacher_checkpoint=None):
             obs, teacher_envs, metrics = train_rollout(
                 env, teacher, student, optimizer, obs, teacher_envs, teacher_probability=probability,
                 teacher_pelvis=teacher.actor_module.measured_pelvis,
+                teacher_contact=teacher.actor_module.contact_loads,
             )
             run.log(dict(update=step, **metrics))
             if step % int(os.environ["PM01_SAVE_EVERY"]) == 0 or step == limit:

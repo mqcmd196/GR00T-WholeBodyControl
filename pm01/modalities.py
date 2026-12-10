@@ -170,7 +170,11 @@ def load_actor(path, *, student=True, env_config=None):
     heading = weights.get("actor_module.twist_heading_version")
     if heading is not None and heading.item() != 1:
         raise ValueError("Unrecognized direct teacher root heading")
-    actor = build(student, env_config, measured_pelvis=version is not None, twist_heading=heading is not None)
+    contact = weights.get("actor_module.contact_load_version")
+    if contact is not None and contact.item() != 1:
+        raise ValueError("Unknown regional contact observation version")
+    actor = build(student, env_config, measured_pelvis=version is not None,
+                  twist_heading=heading is not None, contact_loads=contact is not None)
     actor.load_state_dict(weights, strict=True)
     if "arm_tracking" in state:
         if not student:

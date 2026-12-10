@@ -31,6 +31,7 @@ def train_rollout(
     minibatch_size=2048,
     pack_tokenizer=None,
     teacher_pelvis=False,
+    teacher_contact=False,
     group_ids=None,
     group_mass=None,
 ):
@@ -59,6 +60,10 @@ def train_rollout(
                 from pm01.direct_teacher_observations import measured_pelvis_vertical
 
                 teacher_state = dict(state, measured_pelvis_vertical=measured_pelvis_vertical(env.env).unsqueeze(1))
+            if teacher_contact:
+                from pm01.floor_contact_state import measured_contact_loads
+
+                teacher_state = dict(teacher_state, measured_contact_loads=measured_contact_loads(env.env).unsqueeze(1))
             target = teacher(teacher_state).squeeze(1)
             prediction = student(state).squeeze(1)
             if target.shape != prediction.shape or target.shape != (len(teacher_envs), 24):

@@ -31,6 +31,7 @@ class DirectTeacher(nn.Module):
         widths=(1024, 512, 256),
         measured_pelvis=False,
         twist_heading=False,
+        contact_loads=False,
     ):
         super().__init__()
         self.pm_joint_names = list(joint_names)
@@ -57,7 +58,10 @@ class DirectTeacher(nn.Module):
         self.measured_pelvis = measured_pelvis
         if measured_pelvis:
             self.register_buffer("pelvis_state_version", torch.tensor(1))
-        self.network = mlp(780 + 480 + 60 + 90 + (2 if measured_pelvis else 0), widths, 24)
+        self.contact_loads = contact_loads
+        if contact_loads:
+            self.register_buffer("contact_load_version", torch.tensor(1))
+        self.network = mlp((5 if contact_loads else 0) + 780 + 480 + 60 + 90 + (2 if measured_pelvis else 0), widths, 24)
         self.transfer_report = dict(
             method="standalone_PM01_direct_reference_teacher",
             source_checkpoint=None,
@@ -115,6 +119,13 @@ class DirectTeacher(nn.Module):
             ],
             -1,
         )
+        if self.contact_loads:
+            loads = ref.get("measured_contact_loads")
+            if loads is None:
+                loads = obs["measured_contact_loads"]
+            if loads.shape != (*shape, 5):
+                raise ValueError("Expected five regional PM01 contact loads")
+            x = torch.cat([x, loads], dim=-1)
         if self.measured_pelvis:
             # Isaac packs the named term into its tokenizer. The SDK supplies it
             # separately so existing SONIC encoders keep their own input layout.

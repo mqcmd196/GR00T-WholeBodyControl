@@ -37,8 +37,12 @@ def settings():
     )
 
 
-def build(student, env_config=None, *, measured_pelvis=False, twist_heading=False):
+def build(student, env_config=None, *, measured_pelvis=False, twist_heading=False, contact_loads=False):
     cfg = OmegaConf.load(CONFIG / "training.yaml")
+    if contact_loads:
+        if student:
+            raise ValueError("Regional contact inputs require the PM01 direct teacher")
+        cfg.algo.config.actor.backbone.contact_loads = True
     if twist_heading:
         if student:
             raise ValueError("Z-twist root previews require a direct teacher")

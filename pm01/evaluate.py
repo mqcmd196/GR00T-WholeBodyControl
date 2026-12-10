@@ -120,6 +120,9 @@ class SDKWalk:
         assert np.array_equal(m.actuator_trnid[self.act, 0], joints) and np.all(
             m.actuator_gear[self.act, 0] == 1
         )
+        from pm01.floor_contact_state import SDKContactState
+
+        self.contact_state = SDKContactState(m)
         self.base = m.body("LINK_BASE").id
         self.ee = [m.body(n).id for n in EE]
         self.ee_ref = [list(config.manager_env.commands.motion.body_names).index(n) for n in EE]
@@ -193,7 +196,8 @@ class SDKWalk:
         return {
             k: torch.from_numpy(v.astype(np.float32)).reshape(1, 1, -1)
             for k, v in [("actor_obs", prop), ("tokenizer", token),
-                         ("measured_pelvis_vertical", np.array([d.xpos[self.base, 2], d.qvel[2]]))]
+                         ("measured_pelvis_vertical", np.array([d.xpos[self.base, 2], d.qvel[2]])),
+                         ("measured_contact_loads", self.contact_state.fractions(self.m, d).clip(-2, 2))]
         }
 
     def errors(self, d, ref, t):

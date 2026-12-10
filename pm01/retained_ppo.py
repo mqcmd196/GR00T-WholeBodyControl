@@ -305,3 +305,61 @@ class FloorPlacementCallback(FloorClearanceCallback):
                               floor_placement_rising_frames=record["active"]))
             placement.check_next = True
         return super().on_step_end(args, state, control, **kw)
+
+
+class FloorContactStateCallback(FloorClearanceCallback):
+    """Count observed contact loads once per physical control tick."""
+
+    def on_train_begin(self, args, state, control, **kw):
+        from pm01.floor_contact_state import GROUPS, measured_contact_loads
+
+        super().on_train_begin(args, state, control, **kw)
+        env = kw["env"].env
+        term = env.action_manager.get_term("joint_pos")
+        original = term.process_actions
+        self.loaded = torch.zeros(len(GROUPS), device=env.device, dtype=torch.long)
+        self.clipped = torch.zeros_like(self.loaded)
+        self.load_frames = 0
+        self.load_checks = []
+        self.check_contact = True
+
+        def process(actions):
+            loads = measured_contact_loads(env)
+            self.loaded += (loads.abs() >= .1).sum(dim=0)
+            self.clipped += (loads.abs() >= 2.).sum(dim=0)
+            self.load_frames += len(loads)
+            if self.check_contact:
+                live = env.episode_length_buf > 0
+                if live.any():
+                    tracker = env.pm01_contact_state
+                    view = tracker.sensor.contact_physx_view
+                    forces = view.get_net_contact_forces(dt=env.physics_dt).reshape(len(loads), -1, 3)
+                    physical = tracker.fractions(forces).clamp(-2, 2)
+                    error = (physical[live] - loads[live]).abs().amax().item()
+                    if not 0 <= error < 1e-4:
+                        raise RuntimeError(f"PhysX regional contact discrepancy {error} body weights")
+                    self.load_checks.append(error)
+                    self.check_contact = False
+            original(actions)
+
+        term.process_actions = process
+
+    def on_step_end(self, args, state, control, **kw):
+        from pm01.floor_contact_state import GROUPS
+
+        step = self.offset + state.global_step
+        if step == 1 or step % int(os.environ["PM01_SAVE_EVERY"]) == 0:
+            actor = kw["model"].policy.actor_module
+            if actor.specs["measured_contact_loads"][2] != (len(GROUPS),):
+                raise RuntimeError("The physical contact observation is missing from the actor input")
+            norm = actor.network[0].weight[:, -2-len(GROUPS):-2].detach().norm(dim=0)
+            if not self.load_checks or not torch.isfinite(norm).all() or (norm <= 0).any():
+                raise RuntimeError("Missing contact readback or untrained contact weights")
+            receipt = dict(update=step, groups=GROUPS, control_frames=self.load_frames,
+                           loaded_frames=self.loaded.tolist(), clipped_frames=self.clipped.tolist(),
+                           readback_errors_bw=self.load_checks, weight_norms=norm.tolist())
+            write(self.out / f"regional-loads-{step}.json", receipt)
+            self.run.log(dict(update=step, regional_contact_control_frames=self.load_frames,
+                              regional_contact_min_weight=norm.min().item()))
+            self.check_contact = True
+        return super().on_step_end(args, state, control, **kw)

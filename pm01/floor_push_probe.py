@@ -45,6 +45,8 @@ class PushProbe(StandingProbe):
                               target_z=float(ref_z), target_vz=float(ref_vz), limbs=distal,
                               com_vz=float(data.subtree_linvel[0, 2]), target_com_vz=float(self.target_com_vz[t]),
                               other=groups["OTHER"], loads=dict(groups)))
+        if self.record_loads:
+            self.push[-1]["regional_normal_bw"] = self.contact_state.fractions(self.m, data).tolist()
         if hasattr(self, "target_foot_distances"):
             actual = np.linalg.norm(data.xpos[self.ankles, :2] - data.subtree_com[0, :2], axis=-1)
             self.push[-1].update(com_ankle_xy_m=actual.tolist(),
@@ -53,7 +55,7 @@ class PushProbe(StandingProbe):
 
 
 @torch.inference_mode()
-def replay(panel, report, teacher, *, foot_balance=False):
+def replay(panel, report, teacher, *, foot_balance=False, contact_loads=False):
     recorded = read(report)
     if (recorded["plan"] != digest(panel) or recorded["teacher"] != digest(teacher)
             or recorded["split"] not in ("train", "validation") or recorded["start_frames"] != [0]):
@@ -65,6 +67,7 @@ def replay(panel, report, teacher, *, foot_balance=False):
     drive = OmegaConf.load(SDK / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml")
     sdk.kd = sdk.kd.clip(*drive.joint_override_converter_param.damping_clamp)
     sdk.ankles = [sdk.m.body("LINK_ANKLE_ROLL_" + side).id for side in ("L", "R")]
+    sdk.record_loads = contact_loads
     sdk.seed = 0
     torch.set_num_threads(1)
     actor = load_actor(teacher, student=False)
@@ -102,5 +105,6 @@ if __name__ == "__main__":
     for key in ("panel", "report", "teacher", "output"):
         p.add_argument("--" + key, required=True, type=Path)
     p.add_argument("--foot-balance", action="store_true")
+    p.add_argument("--contact-loads", action="store_true")
     a = p.parse_args()
-    write(a.output, replay(a.panel, a.report, a.teacher, foot_balance=a.foot_balance))
+    write(a.output, replay(a.panel, a.report, a.teacher, foot_balance=a.foot_balance, contact_loads=a.contact_loads))

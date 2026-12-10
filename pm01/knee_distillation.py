@@ -286,6 +286,7 @@ def train(work):
                 teacher_probability=prob,
                 pack_tokenizer=pack_reference_tokenizer,
                 teacher_pelvis=specialist.actor_module.measured_pelvis,
+                teacher_contact=specialist.actor_module.contact_loads,
                 **loss_options,
             )
             run.log(dict(update=step, **metrics))
