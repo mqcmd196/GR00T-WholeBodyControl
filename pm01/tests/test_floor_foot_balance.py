@@ -36,3 +36,12 @@ def test_placement_reward_uses_reference_and_leaves_nonrising_frames_at_zero(tmp
     torch.testing.assert_close(paid, torch.tensor([1., .4, 0.]))
     measured = placement.receipt()
     assert measured["active"] == measured["positive"] == 2 and measured["readback_errors_m"] == [0.]
+
+
+def test_later_entry_uses_first_low_crossing_before_upright():
+    from pm01.floor_ascent_entry import ascent_entry
+
+    assert ascent_entry(np.array([.25]*5 + [.33, .36, .44, .70])) == 6
+    assert ascent_entry(np.array([.25, .37, .39, .45, .70])) is None
+    assert ascent_entry(np.array([.25]*6 + [.46, .70])) is None
+    assert ascent_entry(np.array([.25]*6 + [.40, .52])) is None
