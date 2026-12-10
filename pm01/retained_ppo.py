@@ -363,3 +363,45 @@ class FloorContactStateCallback(FloorClearanceCallback):
                               regional_contact_min_weight=norm.min().item()))
             self.check_contact = True
         return super().on_step_end(args, state, control, **kw)
+
+
+class FloorTrunkGeometryCallback(FloorContactStateCallback):
+    """Read the four training collision bounds from the live stage once before rollouts."""
+
+    def on_train_begin(self, args, state, control, **kw):
+        super().on_train_begin(args, state, control, **kw)
+        import numpy as np
+        from pxr import Usd, UsdGeom, UsdPhysics
+
+        stage = kw["env"].env.sim.stage
+        root = stage.GetPrimAtPath("/World/envs/env_0")
+        expected = read(WORK / "trunk-geometry.json")["expected"]
+        visited = {}
+        purposes = [UsdGeom.Tokens.default_, UsdGeom.Tokens.proxy, UsdGeom.Tokens.render, UsdGeom.Tokens.guide]
+        cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), purposes)
+        for link in Usd.PrimRange(root, Usd.TraverseInstanceProxies()):
+            name = link.GetName()
+            if name not in expected or not link.HasAPI(UsdPhysics.RigidBodyAPI):
+                continue
+            bounds = []
+            for prim in Usd.PrimRange(link, Usd.TraverseInstanceProxies()):
+                if not prim.HasAPI(UsdPhysics.CollisionAPI) or not prim.IsA(UsdGeom.Gprim):
+                    continue
+                ancestor = prim.GetParent()
+                while ancestor != link and not ancestor.HasAPI(UsdPhysics.RigidBodyAPI):
+                    ancestor = ancestor.GetParent()
+                if ancestor != link:
+                    continue
+                box = cache.ComputeRelativeBound(prim, link).ComputeAlignedRange()
+                bounds.append((list(box.GetMin()), list(box.GetMax())))
+            required = []
+            for primitive in expected[name]:
+                center, size = np.array(primitive["pos"]), np.array(primitive["size"])
+                required.append(((center - size).tolist(), (center + size).tolist()))
+            np.testing.assert_allclose(sorted(bounds, key=lambda x: x[1][2]),
+                                       sorted(required, key=lambda x: x[1][2]), atol=.001, rtol=0,
+                                       err_msg=f"Collision bounds on {name}")
+            visited[name] = bounds
+        if visited.keys() != expected.keys():
+            raise RuntimeError(f"Missing live collision geometry on {expected.keys() - visited.keys()}")
+        write(self.out / "trunk-geometry-live.json", dict(bounds_m=visited, environment=str(root.GetPath())))
