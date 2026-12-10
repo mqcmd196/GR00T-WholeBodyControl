@@ -40,6 +40,25 @@ def root_trajectory_features(position, quaternion_wxyz):
     return torch.cat([local_pos, local_rotation[..., :2].flatten(-2)], -1)
 
 
+def twist_heading_preview(preview):
+    """Express a packed (position, first two rotation columns) preview in the initial Z-twist frame."""
+    # The input already uses projected forward as its heading. The Z twist
+    # of its first rotation gives the residual rotation between the frames.
+    columns = preview[..., 3:].unflatten(-1, (3, 2))
+    first = columns[..., 0, :, :]
+    cosine = first[..., 0, 0] + first[..., 1, 1]
+    sine = first[..., 1, 0] - first[..., 0, 1]
+    norm = torch.hypot(cosine, sine)
+    # For an upside-down root the twist is undefined. Keep the supplied heading.
+    safe = norm > 1.e-6
+    c = torch.where(safe, cosine / norm.clamp_min(1.e-6), 1.)[..., None, None]
+    s = torch.where(safe, sine / norm.clamp_min(1.e-6), 0.)[..., None, None]
+    frame = torch.cat((preview[..., :3, None], columns), dim=-1)
+    x, y, z = frame.unbind(-2)
+    rotated = torch.stack((c * x + s * y, c * y - s * x, z), dim=-2)
+    return torch.cat((rotated[..., 0], rotated[..., 1:].flatten(-2)), dim=-1)
+
+
 def root_transforms(env, command_name, non_flatten=False):
     cmd = env.command_manager.get_term(command_name)
     positions = cmd.motion_lib.get_root_pos_w(cmd.future_motion_ids, cmd.future_time_steps).view(

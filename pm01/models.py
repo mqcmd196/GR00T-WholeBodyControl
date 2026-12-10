@@ -37,8 +37,12 @@ def settings():
     )
 
 
-def build(student, env_config=None, *, measured_pelvis=False):
+def build(student, env_config=None, *, measured_pelvis=False, twist_heading=False):
     cfg = OmegaConf.load(CONFIG / "training.yaml")
+    if twist_heading:
+        if student:
+            raise ValueError("Z-twist root previews require a direct teacher")
+        cfg.algo.config.actor.backbone.twist_heading = True
     if measured_pelvis:
         if student:
             raise ValueError("Pelvis state is a direct teacher input")

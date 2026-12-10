@@ -167,7 +167,10 @@ def load_actor(path, *, student=True, env_config=None):
     version = weights.get("actor_module.pelvis_state_version")
     if version is not None and version.item() != 1:
         raise ValueError("Unrecognized direct teacher pelvis features")
-    actor = build(student, env_config, measured_pelvis=version is not None)
+    heading = weights.get("actor_module.twist_heading_version")
+    if heading is not None and heading.item() != 1:
+        raise ValueError("Unrecognized direct teacher root heading")
+    actor = build(student, env_config, measured_pelvis=version is not None, twist_heading=heading is not None)
     actor.load_state_dict(weights, strict=True)
     if "arm_tracking" in state:
         if not student:

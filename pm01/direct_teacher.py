@@ -4,6 +4,8 @@ import math
 import torch
 from torch import nn
 
+from pm01.direct_teacher_observations import twist_heading_preview
+
 
 def mlp(dim, widths, output):
     layers = []
@@ -28,6 +30,7 @@ class DirectTeacher(nn.Module):
         module_dim_dict=None,
         widths=(1024, 512, 256),
         measured_pelvis=False,
+        twist_heading=False,
     ):
         super().__init__()
         self.pm_joint_names = list(joint_names)
@@ -48,6 +51,9 @@ class DirectTeacher(nn.Module):
         self.register_buffer("action_scale", torch.tensor(action_scale, dtype=torch.float32))
         assert self.action_offset.shape == self.action_scale.shape == (24,)
         assert (self.action_scale > 0).all()
+        self.twist_heading = twist_heading
+        if twist_heading:
+            self.register_buffer("twist_heading_version", torch.tensor(1))
         self.measured_pelvis = measured_pelvis
         if measured_pelvis:
             self.register_buffer("pelvis_state_version", torch.tensor(1))
@@ -96,13 +102,16 @@ class DirectTeacher(nn.Module):
             ],
             -1,
         )
+        preview = ref["command_multi_future_root_transforms_nonflat"]
+        if self.twist_heading:
+            preview = twist_heading_preview(preview)
         x = torch.cat(
             [
                 scaled_prop,
                 q,
                 dq * 0.05,
                 ref["motion_anchor_ori_b_mf_nonflat"].reshape(shape + (60,)),
-                ref["command_multi_future_root_transforms_nonflat"].reshape(shape + (90,)),
+                preview.reshape(shape + (90,)),
             ],
             -1,
         )
