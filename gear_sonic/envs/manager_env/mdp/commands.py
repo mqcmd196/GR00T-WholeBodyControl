@@ -3073,6 +3073,9 @@ class TrackingCommand(CommandTerm):
             root_lin_vel[stationary_envs] = 0
             root_ang_vel[stationary_envs] = 0
             joint_vel[stationary_envs] = 0
+            clearance = getattr(sampler, "clearance", None)
+            if clearance is not None:
+                clearance.adjust(stationary_envs, root_pos, root_ori, joint_pos)
 
         ####### Resetting Humaonid States #######
         self.robot.write_joint_state_to_sim(joint_pos[env_ids], joint_vel[env_ids], env_ids=env_ids)
@@ -3090,6 +3093,8 @@ class TrackingCommand(CommandTerm):
         )
         if stationary_envs is not None:
             sampler.verify_write(self.robot, stationary_envs)
+            if clearance is not None:
+                clearance.verify_write()
         # Handle object positioning
         if self._multi_object_mode and len(self._object_names) > 0:
             # MULTI-OBJECT MODE: Position active object, move others far away

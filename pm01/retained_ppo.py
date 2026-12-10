@@ -266,3 +266,26 @@ class FloorLiftCallback(FadingPelvisSupportCallback):
                   velocity_readback_max_error=tracker.readback, since_update=self.offset))
             self.run.log(dict(update=step, floor_lift_active_frames=active, floor_lift_credit=reward / active))
         return super().on_step_end(args, state, control, **kw)
+
+
+class FloorClearanceCallback(FloorLiftCallback):
+    """Measure collision clearance before and after stationary training resets."""
+
+    def on_train_begin(self, args, state, control, **kw):
+        from pm01.floor_clearance_reset import FloorClearanceReset
+
+        super().on_train_begin(args, state, control, **kw)
+        self.rest.clearance = FloorClearanceReset(kw["env"].motion_command)
+
+    def on_step_end(self, args, state, control, **kw):
+        step = self.offset + state.global_step
+        if step == 1 or step % int(os.environ["PM01_SAVE_EVERY"]) == 0:
+            clearance = self.rest.clearance
+            receipt = clearance.receipt()
+            if not receipt["aligned"] or not receipt["readbacks"] or clearance.check_next:
+                raise RuntimeError("Missing physical readback of the stationary reset height")
+            write(self.out / f"clearance-{step}.json", dict(update=step, since_update=self.offset, **receipt))
+            self.run.log(dict(update=step, aligned_floor_resets=receipt["aligned"],
+                              resets_with_penetration_over_5mm=receipt["raw_below_minus_5mm"]))
+            clearance.check_next = True
+        return super().on_step_end(args, state, control, **kw)
