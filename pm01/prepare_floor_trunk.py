@@ -101,7 +101,7 @@ def prepare(parent, output, sdk_xml):
         for file in ("sdk_drive.json", "g1_policy.pt", "sources.json"):
             (assets / file).symlink_to((orig / file).resolve(strict=True))
         (stage / "sources").symlink_to((parent / "sources").resolve(strict=True), target_is_directory=True)
-        (stage / "data").symlink_to((parent / "data").resolve(strict=True), target_is_directory=True)
+        shutil.copytree(parent / "data", stage / "data")
         for file in ("contact.json", "daily.json", "floor_resets.json", "stationary-clearances.json",
                      "lying-training-panel.json", "exercise-panel.json", "floor-com.npz"):
             shutil.copyfile(parent / file, stage / file)
