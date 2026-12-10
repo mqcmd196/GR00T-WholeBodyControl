@@ -383,6 +383,7 @@ class TokenizerCfg(ObsGroup):
     command_multi_future_root_transforms = None
     command_multi_future_root_transforms_nonflat = None
     measured_pelvis_vertical = None
+    measured_contact_loads = None
     motion_anchor_ori_heading_mf_nonflat = None
     motion_anchor_ori_refheading_mf_nonflat = None
     heading_diff_robot_ref = None

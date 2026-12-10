@@ -66,3 +66,18 @@ def test_zero_insert_preserves_pelvis_inputs_and_adam_history(tmp_path, monkeypa
     assert slot["step"]==60
     with pytest.raises(ValueError):
         add_contact_inputs(state)
+
+
+def test_tokenizer_declares_teacher_contact_observation():
+    # Hydra passes each configured term to the Isaac configclass constructor.
+    # Check the declaration in the CPU suite, which runs without Isaac Kit.
+    import ast
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "gear_sonic/envs/manager_env/mdp/observations.py"
+    group = next(node for node in ast.parse(path.read_text()).body
+                 if isinstance(node, ast.ClassDef) and node.name == "TokenizerCfg")
+    optional_terms = {target.id for entry in group.body if isinstance(entry, ast.Assign)
+                      and isinstance(entry.value, ast.Constant) and entry.value.value is None
+                      for target in entry.targets if isinstance(target, ast.Name)}
+    assert "measured_contact_loads" in optional_terms
