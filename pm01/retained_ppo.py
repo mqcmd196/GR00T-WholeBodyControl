@@ -272,6 +272,9 @@ class FloorClearanceCallback(FloorLiftCallback):
     """Measure collision clearance before and after stationary training resets."""
 
     def on_train_begin(self, args, state, control, **kw):
+        # Collision queries use MuJoCo geometry only. Kit may bundle a different
+        # CFFI version from the system GLFW renderer.
+        os.environ.setdefault("MUJOCO_GL", "disable")
         from pm01.floor_clearance_reset import FloorClearanceReset
 
         super().on_train_begin(args, state, control, **kw)
