@@ -55,7 +55,7 @@ class FloorLift:
         self.sums = torch.zeros(3, dtype=torch.float64, device=device)
         self.readback = None
 
-    def measure(self, cmd):
+    def measure(self, cmd, placement=None):
         row = self.lookup[cmd.motion_ids.long()]
         phase = (cmd.motion_start_time_steps + cmd.time_steps).long()
         key = row.clamp_min(0)
@@ -64,6 +64,8 @@ class FloorLift:
         enabled = (row >= 0) & (phase >= 0) & (phase < self.length[key]) & self.low[key, frame] & (desired > .1)
         actual = (cmd.robot.data.body_com_lin_vel_w[..., 2] * self.weights).sum(1)
         reward = torch.where(enabled, lift_credit(actual, desired), 0.)
+        if placement is not None:
+            reward = placement.apply(cmd, key, frame, enabled, reward)
         self.counts += torch.stack((enabled.sum(), (enabled & (actual <= 0)).sum(),
                                     (reward > 0).sum(), (enabled & (actual >= desired)).sum()))
         exercise = self.exercise[key] & enabled

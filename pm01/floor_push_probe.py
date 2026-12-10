@@ -45,11 +45,15 @@ class PushProbe(StandingProbe):
                               target_z=float(ref_z), target_vz=float(ref_vz), limbs=distal,
                               com_vz=float(data.subtree_linvel[0, 2]), target_com_vz=float(self.target_com_vz[t]),
                               other=groups["OTHER"], loads=dict(groups)))
+        if hasattr(self, "target_foot_distances"):
+            actual = np.linalg.norm(data.xpos[self.ankles, :2] - data.subtree_com[0, :2], axis=-1)
+            self.push[-1].update(com_ankle_xy_m=actual.tolist(),
+                                 reference_com_ankle_xy_m=self.target_foot_distances[t].tolist())
         return errors
 
 
 @torch.inference_mode()
-def replay(panel, report, teacher):
+def replay(panel, report, teacher, *, foot_balance=False):
     recorded = read(report)
     if (recorded["plan"] != digest(panel) or recorded["teacher"] != digest(teacher)
             or recorded["split"] not in ("train", "validation") or recorded["start_frames"] != [0]):
@@ -60,6 +64,7 @@ def replay(panel, report, teacher):
     sdk = PushProbe(cfg)
     drive = OmegaConf.load(SDK / "assets/config/pm01_edu/joint_motor_transform_runner/default.yaml")
     sdk.kd = sdk.kd.clip(*drive.joint_override_converter_param.damping_clamp)
+    sdk.ankles = [sdk.m.body("LINK_ANKLE_ROLL_" + side).id for side in ("L", "R")]
     sdk.seed = 0
     torch.set_num_threads(1)
     actor = load_actor(teacher, student=False)
@@ -77,6 +82,10 @@ def replay(panel, report, teacher):
         qpos = np.zeros((sdk.source_end, sdk.m.nq))
         qpos[:, :3], qpos[:, 3:7], qpos[:, sdk.q] = ref["root_pos_w"], ref["root_quat_w"], ref["dof_pos"]
         sdk.target_com_vz = np.gradient(reference_com_height(sdk.m, qpos), .02)
+        if foot_balance:
+            from pm01.floor_foot_balance import reference_foot_distances
+
+            sdk.target_foot_distances = reference_foot_distances(sdk.m, qpos)
         metrics = measure_hold(sdk, cfg, StandHandoff(actor, None, sdk.source_end),
                                final_pose_hold(refs[k]), c["delay_ms"])
         if any(metrics[key] != c[key] for key in ("first_failure", "survival_s", "source_recovered", "strict_hold")):
@@ -92,5 +101,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     for key in ("panel", "report", "teacher", "output"):
         p.add_argument("--" + key, required=True, type=Path)
+    p.add_argument("--foot-balance", action="store_true")
     a = p.parse_args()
-    write(a.output, replay(a.panel, a.report, a.teacher))
+    write(a.output, replay(a.panel, a.report, a.teacher, foot_balance=a.foot_balance))

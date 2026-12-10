@@ -292,3 +292,16 @@ class FloorClearanceCallback(FloorLiftCallback):
                               resets_with_penetration_over_5mm=receipt["raw_below_minus_5mm"]))
             clearance.check_next = True
         return super().on_step_end(args, state, control, **kw)
+
+
+class FloorPlacementCallback(FloorClearanceCallback):
+    def on_step_end(self, args, state, control, **kw):
+        step = self.offset + state.global_step
+        if step == 1 or step % int(os.environ["PM01_SAVE_EVERY"]) == 0:
+            placement = kw["env"].motion_command.pm01_rise_placement
+            record = placement.receipt()
+            write(self.out / f"floor-placement-{step}.json", dict(update=step, **record))
+            self.run.log(dict(update=step, floor_com_ankle_rms_m=record["rms_error_m"],
+                              floor_placement_rising_frames=record["active"]))
+            placement.check_next = True
+        return super().on_step_end(args, state, control, **kw)
