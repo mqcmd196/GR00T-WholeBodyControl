@@ -378,3 +378,27 @@ class FloorTrunkGeometryCallback(FloorContactStateCallback):
         write(self.out / "trunk-geometry-live.json", dict(shapes=shapes, environment=root,
               bounds_m={name: [s["bounds_m"] for s in group] for name, group in shapes.items()}))
         validate(shapes, expected)
+
+
+class FloorNeighborStartsCallback(FloorTrunkGeometryCallback):
+    """Broaden stationary resets only on donor recordings with verified physical rises."""
+
+    def on_train_begin(self, args, state, control, **kw):
+        from pm01.floor_transfer_resets import NeighborFloorStarts
+
+        super().on_train_begin(args, state, control, **kw)
+        self.rest.neighbor_starts = NeighborFloorStarts(kw["env"].motion_command, read(WORK / "neighbor-starts.json"))
+
+    def on_step_end(self, args, state, control, **kw):
+        step = self.offset + state.global_step
+        if step == 1 or step % int(os.environ["PM01_SAVE_EVERY"]) == 0:
+            sampler = self.rest.neighbor_starts
+            receipt = sampler.receipt()
+            used = sum(receipt["counts"])
+            if step > 1 and (min(receipt["counts"]) == 0 or not receipt["readbacks"]
+                             or used >= receipt["eligible"] or receipt["max_joint_change_rad"] == 0):
+                raise RuntimeError("Neighbor starts lack exposure, original controls, or physical readback")
+            write(self.out / f"neighbor-starts-{step}.json", dict(update=step, **receipt))
+            self.run.log(dict(update=step, neighbor_selected=used, neighbor_eligible=receipt["eligible"]))
+            sampler.check_next = True
+        return super().on_step_end(args, state, control, **kw)

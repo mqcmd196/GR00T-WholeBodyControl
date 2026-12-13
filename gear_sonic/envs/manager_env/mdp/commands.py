@@ -3073,6 +3073,9 @@ class TrackingCommand(CommandTerm):
             root_lin_vel[stationary_envs] = 0
             root_ang_vel[stationary_envs] = 0
             joint_vel[stationary_envs] = 0
+            neighbor_starts = getattr(sampler, "neighbor_starts", None)
+            if neighbor_starts is not None:
+                neighbor_starts.adjust(stationary_envs, root_ori, joint_pos)
             clearance = getattr(sampler, "clearance", None)
             if clearance is not None:
                 clearance.adjust(stationary_envs, root_pos, root_ori, joint_pos)
@@ -3095,6 +3098,8 @@ class TrackingCommand(CommandTerm):
             sampler.verify_write(self.robot, stationary_envs)
             if clearance is not None:
                 clearance.verify_write()
+            if neighbor_starts is not None:
+                neighbor_starts.verify_write()
         # Handle object positioning
         if self._multi_object_mode and len(self._object_names) > 0:
             # MULTI-OBJECT MODE: Position active object, move others far away
