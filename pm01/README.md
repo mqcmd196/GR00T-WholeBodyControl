@@ -1837,3 +1837,12 @@ python -m pm01.floor_queue_feedback --work "$NEXT_ROLLOUT" --training "$OUT/floo
   --search "$OUT/native-trajectory-search" --review "$OUT/linear-getup-validation" \
   --output "$OUT/floor-queue-feedback"
 ```
+
+On 30 training recordings, 15,954 predictions of the state two control ticks ahead matched the measured SDK state exactly. At 40 ms the ordinary raw command held standing on 2/60 cases, linear donor playback on 27/60, reference lead on 23/60 and application-time feedback on 32/60. Application-time feedback gained four recordings across three people but lost four control successes. None of the 60 delayed trials per method completed both original-clock tracking and the hold. Neither delay treatment advanced to new-person validation. [Per-recording trials and state checks](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-floor-queue-555331)
+
+For an offline get-up request, `floor_task_rehearsal` tests the native command and up to four cross-person donor commands on separate simulated starts. It requires the complete physical rise and hold on three planning poses. All command choices are locked before paired scoring on four other starts. The per-recording decisions include planning time and the attempts that ruled out earlier options.
+
+```bash
+python -m pm01.floor_task_rehearsal --work "$NEXT_ROLLOUT" \
+  --queue-study "$OUT/floor-queue-feedback" --output "$OUT/floor-task-rehearsal"
+```
