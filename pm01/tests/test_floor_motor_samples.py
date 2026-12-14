@@ -43,3 +43,21 @@ def test_equal_recording_counts_and_separate_rng(tmp_path):
         assert (x[:8] < 2).all() and (x[8:] >= 2).all()
         torch.testing.assert_close(y, x + 10)
     torch.testing.assert_close(torch.get_rng_state(), rng)
+
+
+def test_cross_recording_draw_returns_actual_paired_counts(tmp_path):
+    x = torch.arange(7)[:, None]
+    torch.save(dict(features=x, target=x - 3, lengths=torch.tensor([1, 6])), tmp_path / "samples.pt")
+    write(
+        tmp_path / "manifest.json",
+        dict(
+            samples=digest(tmp_path / "samples.pt"),
+            frames=7,
+            sources=[dict(key="a", frames=1), dict(key="b", frames=6)],
+        ),
+    )
+    batch = RecordingBatches(tmp_path, "cpu", 12)
+    current, targets, ids = batch.draw_across_recordings(36)
+    torch.testing.assert_close(targets, current - 3)
+    torch.testing.assert_close(ids, (current[:, 0] > 0).long())
+    assert 0 < int(ids.sum()) < 36

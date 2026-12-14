@@ -127,6 +127,16 @@ class RecordingBatches:
         idx = (self.starts[:, None] + (u * self.lengths[:, None]).long()).flatten()
         return self.features[idx], self.targets[idx]
 
+    def draw_across_recordings(self, total):
+        """Draw recording IDs uniformly, then one local frame per draw."""
+        if total < 1:
+            raise ValueError("At least one additional frame is required")
+        device = self.features.device
+        sources = torch.randint(len(self.keys), (total,), device=device, generator=self.rng)
+        u = torch.rand(total, device=device, generator=self.rng)
+        idx = self.starts[sources] + (u * self.lengths[sources]).long()
+        return self.features[idx], self.targets[idx], sources
+
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
