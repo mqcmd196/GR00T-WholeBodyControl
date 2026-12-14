@@ -72,3 +72,42 @@ def test_resume_keeps_actor_critic_and_adam_when_adding_velocity(tmp_path):
             moments = child_opt.state[dst[0].weight][key]
             torch.testing.assert_close(moments[:, :80], opt.state[src[0].weight][key])
             assert moments[:, 80:].count_nonzero() == 0
+
+
+def test_extra_floor_draws_balance_region_then_person():
+    from pm01.sdk_getup_starts import source_weights
+
+    rows = [
+        dict(region=reg, subject=p)
+        for reg, p in [("shoulder", "a"), ("shoulder", "a"), ("shoulder", "b"), ("chest", "c")]
+    ]
+    np.testing.assert_allclose(source_weights(rows), [0.125, 0.125, 0.25, 0.5])
+
+
+def test_extra_floor_frames_count_real_resets_and_initial_contact(tmp_path):
+    from types import SimpleNamespace
+
+    from pm01.paths import digest, write
+    from pm01.sdk_getup_starts import FloorStarts
+
+    src = tmp_path / "bank.npz"
+    np.savez(src, qpos=np.ones((1, 2)), names=["joint"], weights=[1.0])
+    write(
+        tmp_path / "bank.json",
+        dict(
+            train_only=True,
+            independent_test_used=False,
+            dataset="train",
+            bank=digest(src),
+            rows=[dict(key="s", region="shoulder", subject="a")],
+        ),
+    )
+    bank = FloorStarts(tmp_path, "train", SimpleNamespace(names=["joint"], m=SimpleNamespace(nq=2)), 3)
+    bank.ids[:] = [0, 0, -1]
+    raw = np.zeros((3, 87))
+    raw[0, 81] = 0.2
+    raw[1, 83] = 0.4
+    bank.observe(raw, np.array([0, 6, 1]))
+    assert bank.metrics()["s"] == dict(draws=0, frames=2, first_six=1, arm_or_trunk_loaded=1)
+    bank.choose(0, "knee", np.zeros(2))
+    assert bank.ids[0] == -1

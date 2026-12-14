@@ -17,6 +17,7 @@ from pm01.paths import digest, read, write
 from pm01.prepare_sdk_getup import robot
 from pm01.sdk_getup_batch import SDKBatch
 from pm01.sdk_getup_policy import Getup, policy_state, posture_reward, sdk_action
+from pm01.sdk_getup_starts import FloorStarts
 
 
 def advantages(rewards, values, following, end):
@@ -35,7 +36,7 @@ def demo_indices(rng, lengths, n):
 
 
 class Starts:
-    def __init__(self, source, rng):
+    def __init__(self, source, rng, extra=None):
         self.rng = rng
         self.roll = source["roll"]
         self.knee = source["knee"]
@@ -45,6 +46,7 @@ class Starts:
         self.lengths = source["lengths"]
         self.resets = Counter()
         self.env_frames = Counter()
+        self.extra = extra
 
     def reset(self, batch, ids, groups, late):
         for i in ids:
@@ -58,11 +60,15 @@ class Starts:
             groups[i] = group
             self.resets[group] += 1
             if group == "demo":
+                if self.extra is not None:
+                    self.extra.ids[i] = -1
                 j = demo_indices(self.rng, self.lengths, 1)[0]
                 batch.reset_one(i, self.qpos[j], self.qvel[j], self.prev[j].clip(-20, 20))
             else:
                 bank = self.roll if group == "roll" else self.knee
                 q = bank[self.rng.integers(len(bank))].copy()
+                if self.extra is not None:
+                    q = self.extra.choose(i, group, q)
                 delta = Rotation.from_rotvec(np.r_[self.rng.normal(0, 0.012, 2), 0])
                 q[3:7] = (delta * Rotation.from_quat(q[3:7], scalar_first=True)).as_quat(scalar_first=True)
                 q[batch.sdk.q] = np.clip(q[batch.sdk.q] + self.rng.normal(0, 0.015, 24), *batch.sdk.limits)
@@ -104,7 +110,19 @@ def restore(checkpoint, net, opt, dataset):
     return ck.get("cumulative_updates", ck["updates"])
 
 
-def train(work, updates, envs, rollout, threads, bc_steps, device, publish, resume_checkpoint=None, braking=False):
+def train(
+    work,
+    updates,
+    envs,
+    rollout,
+    threads,
+    bc_steps,
+    device,
+    publish,
+    resume_checkpoint=None,
+    braking=False,
+    floor_starts=None,
+):
     if min(updates, envs, rollout, threads) < 1 or envs * rollout < 8 or bc_steps < 0:
         raise ValueError("Expected positive resources and at least eight samples")
     if (resume_checkpoint is None) != (bc_steps > 0) or (braking and resume_checkpoint is None):
@@ -122,6 +140,8 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish, resu
     sdk = robot(settings())
     if source["names"].tolist() != sdk.names:
         raise ValueError("Joint order mismatch")
+    extra_starts = FloorStarts(floor_starts, spec["dataset"], sdk, envs) if floor_starts else None
+    start_bank = digest(floor_starts / "bank.json") if floor_starts else None
     batch = SDKBatch(sdk, envs, threads, work / "native", include_planar=braking)
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("Missing allocated GPU")
@@ -159,6 +179,7 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish, resu
                 bc_steps=bc_steps,
                 dataset=spec["dataset"],
                 braking=braking,
+                floor_starts=start_bank,
                 parent=digest(resume_checkpoint) if resume_checkpoint else None,
             ),
         )
@@ -178,6 +199,7 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish, resu
             dataset=spec["dataset"],
             parent=digest(resume_checkpoint) if resume_checkpoint else None,
             actor_inputs=samples.shape[1],
+            floor_starts=start_bank,
         ),
     )
     try:
@@ -218,7 +240,7 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish, resu
                 split="sample of training frames",
             ),
         )
-        starts = Starts(source, rng)
+        starts = Starts(source, rng, extra_starts)
         groups = np.full(envs, "", dtype="<U5")
         age = np.zeros(envs, int)
         starts.reset(batch, range(envs), groups, resume_checkpoint is not None)
@@ -239,7 +261,10 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish, resu
                     dist = net.distribution(policy_obs)
                     act = dist.sample()
                     cmds = sdk_action(sdk, act.cpu().numpy())
-                    after_step = torch.as_tensor(batch.step(cmds), device=device)
+                    measured = batch.step(cmds)
+                    if extra_starts is not None:
+                        extra_starts.observe(measured, age)
+                    after_step = torch.as_tensor(measured, device=device)
                     reward, stable = posture_reward(
                         after_step, state, after_step[:, 48:72], state[:, 48:72], braking=braking
                     )
@@ -311,10 +336,15 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish, resu
                 elapsed_s=time.monotonic() - started,
             )
             if update == 1 or update % 10 == 0 or update in cp:
+                if extra_starts is not None:
+                    progress["extra_start_draws"] = int(extra_starts.draws.sum())
+                    progress["extra_start_frames"] = int(extra_starts.frames.sum())
                 write(work / "progress.json", progress)
                 if run:
                     run.log(progress, step=update)
             if update in cp:
+                if extra_starts is not None:
+                    write(work / f"floor-starts-{update}.json", extra_starts.metrics())
                 save(work / f"update-{update}.pt", net, opt, update, spec, after, base_updates)
                 write(work / f"progress-{update}.json", progress)
         write(
@@ -345,4 +375,5 @@ if __name__ == "__main__":
     p.add_argument("--publish", action="store_true")
     p.add_argument("--resume-checkpoint", type=Path)
     p.add_argument("--braking", action="store_true")
+    p.add_argument("--floor-starts", type=Path, help="Physically measured additional stationary training starts")
     train(**vars(p.parse_args()))

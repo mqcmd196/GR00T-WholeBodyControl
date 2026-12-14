@@ -1931,3 +1931,16 @@ python -m pm01.train_sdk_getup --work "$BRAKING" --resume-checkpoint "$PARENT" \
 ```
 
 Use `--fit-only` with the SDK evaluator on both runs. Choose the arm using the recorded checkpoint ranks before running `--paired-only` on that arm. Each score includes the physical recovery boundary, two seconds of foot support, horizontal drift, and tracking on the original motion clock.
+
+Both continuation runs reached 3,200 additional updates. Their best fitting ranks tied. The preregistered tie decision selected the duration arm at 1,200 additional updates. It reached standing at the boundary in 5/16 paired roll trials. Four passed the two-second posture and displacement criteria, and two also had sufficient measured initial load on the target body regions. Neither start for A416 passed. The original knee panel scored 3/12. Neither final checkpoint held standing on any of the three fitting rolls. [Matched checkpoint and physical evaluation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-sdk-getup-braking-review-558333)
+
+The next reset experiment broadens the contact configurations experienced by the 80-input teacher. In the official SDK it measures stationary starts at the first frame and at four subsequent 100 ms offsets in each eligible training window. Each accepted region carries at least 10% of body weight in the nominal start and in at least one of two perturbed starts. It keeps one pose per original recording and draws first by region, then by person and recording. The prepared panel contains 73 recordings from 23 training people. Three recordings supply shoulder starts, 12 hip or torso, 17 chest and 41 elbow. All four paired roll-panel people were excluded from the extra bank.
+
+```bash
+python -m pm01.sdk_getup_starts --panel "$TRAIN_FLOOR_PANEL" \
+  --roll-panel "$ROLL_PANEL" --dataset "$RUN/dataset.json" --output "$BANK"
+python -m pm01.train_sdk_getup --work "$RUN" --resume-checkpoint "$PARENT" \
+  --bc-steps 0 --updates 3200 --floor-starts "$BANK" --publish
+```
+
+Half of the ordinary roll draws use the extra bank. The original sampling stream still determines episode type, perturbations, and knee and demonstration starts. At each checkpoint, the trainer saves per-record reset and frame counts and measures arm or trunk loading during each episode’s first six control ticks. The paired assessment also tracks whether the two loaded roll successes of the earlier duration checkpoint were retained.
