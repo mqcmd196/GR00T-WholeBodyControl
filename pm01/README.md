@@ -1796,3 +1796,11 @@ python -m pm01.floor_native_command_prefix --work "$NEXT_ROLLOUT" \
 ```
 
 Across 28 paired training recordings, 465 measured startup actions met the original tracking limits. The additional fits left out one of 15 people at a time. Neither the baseline nor the fitted teacher achieved a loaded two-second hold on the native commands in any of the 56 cases at each delay. On the achieved commands, holds fell from 54/56 to 10/56 at 0 ms and from 46/56 to 17/56 at 40 ms. The prefix correction was rejected before held-out validation. [Physical cases and fitted weights](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-native-command-prefix-555331)
+
+To look for motor demonstrations that satisfy the original motion timing, use the six-recording SDK search below. It reproduces each stored raw baseline, then applies bounded joint-angle pulses around the first physical tracking failure. The teacher retains feedback during the search and controls the final two-second hold on its own. Each recording's offsets are fixed before replay at 0 and 40 ms from two additional initial states. These checks measure repeatability on training recordings. Two newly qualified people are required to collect candidate demonstrations.
+
+```bash
+python -m pm01.floor_native_trajectory_search --work "$NEXT_ROLLOUT" \
+  --prefix "$OUT/native-command-prefix" --deep-panel "$FLOOR_TRAINING_PANEL" \
+  --output "$OUT/native-trajectory-search"
+```
