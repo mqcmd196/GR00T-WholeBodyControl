@@ -104,3 +104,23 @@ def test_reference_diagnosis_requires_both_delays_in_both_teachers():
     assert set(paired_slow_starts(a, b)) == {"turn"}
     b["cases"]["turn/40"]["slow"] = 4
     assert not paired_slow_starts(a, b)
+
+
+def test_tilt_rate_is_an_optional_reward_term():
+    import ast
+    from pathlib import Path
+
+    schema = Path(__file__).resolve().parents[2] / "gear_sonic/envs/manager_env/mdp/rewards.py"
+    cls = next(
+        c
+        for c in ast.parse(schema.read_text()).body
+        if isinstance(c, ast.ClassDef) and c.name == "RewardsCfg"
+    )
+    defaults = {
+        target.id: field.value
+        for field in cls.body
+        if isinstance(field, ast.Assign)
+        for target in field.targets
+        if isinstance(target, ast.Name)
+    }
+    assert ast.literal_eval(defaults["floor_tilt_rate"]) is None

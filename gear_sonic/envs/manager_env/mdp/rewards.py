@@ -42,6 +42,7 @@ class RewardsCfg:
     undesired_contacts_no_ankle_hand = None
     tracking_body_pos = None
     floor_com_lift = None
+    floor_tilt_rate = None
     tracking_body_ori = None
     tracking_vr_3point_global = None
     tracking_vr_3point_local = None
