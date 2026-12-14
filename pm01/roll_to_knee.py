@@ -113,6 +113,12 @@ class PrepareKnee(StandHandoff):
             if data.xmat[sdk.base, 7] < 0:
                 delta = delta @ sdk.mirror
             self.targets = motion_targets(data.qpos[sdk.q], self.goal["dof_pos"][0], delta, *sdk.limits)
+        self.observe_boundaries(t, data, sdk)
+        if self.mode == "direct" or t >= PREP:
+            return super().at(obs, ref, t, data, sdk)
+        return self.prepare(obs, t, sdk)
+
+    def observe_boundaries(self, t, data, sdk):
         if t == self.native.end:
             self.native.source_recovered = strict_rise(sdk)
             self.native.hold_xy = data.qpos[:2].copy()
@@ -130,8 +136,8 @@ class PrepareKnee(StandHandoff):
                 base_speed_m_s=float(np.linalg.norm(data.qvel[:3])),
                 support=sorted(sdk.m.body(b).name for b in sdk.floor_bodies(data)),
             )
-        if self.mode == "direct" or t >= PREP:
-            return super().at(obs, ref, t, data, sdk)
+
+    def prepare(self, obs, t, sdk):
         desired = (
             torch.from_numpy(((self.targets[t] - sdk.offset) / sdk.scale).clip(-20, 20)).float().reshape(1, -1)
         )
@@ -142,7 +148,7 @@ class PrepareKnee(StandHandoff):
         return desired
 
 
-def run_case(sdk, cfg, actor, native, goal, offsets, mode, seed):
+def run_case(sdk, cfg, actor, native, goal, offsets, mode, seed, *, controller=PrepareKnee):
     n, m = len(native["future"]), len(goal["future"])
     end = PREP + m
     length = max(end, n) + HOLD_TICKS
@@ -155,7 +161,7 @@ def run_case(sdk, cfg, actor, native, goal, offsets, mode, seed):
     sdk.reset_ref = native
     sdk.command = observation
     sdk.clock = clock
-    c = PrepareKnee(actor, end, n, goal, offsets, mode)
+    c = controller(actor, end, n, goal, offsets, mode)
     out = simulate(sdk, cfg, c, extended, 0, steps=length, observe_after_failure=True)
     physical = hold_metrics(sdk, c, True)
     on_time = hold_metrics(sdk, c.native, True)

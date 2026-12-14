@@ -1877,3 +1877,12 @@ To evaluate a two-stage get-up in the SDK, use the knee SONIC checkpoint and its
 python -m pm01.roll_to_knee --roll-panel "$ROLL_PANEL" --knee-panel "$KNEE_TRAIN_PANEL" \
   --archive "$KNEE_TRAIN_SDK_REPORT" --checkpoint "$KNEE_SONIC" --output "$OUT/roll-to-knee-preparation"
 ```
+
+The six knee commands reproduced a two-second stand in all 12 starts from their recorded knee poses. On 16 stationary roll starts, direct knee commands, straight preparation and the learned waypoints each produced zero stands. At the learned handoff the mean pelvis height was 0.201 m and the mean vertical component of its up axis was 0.080. [Paired roll and knee results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-roll-to-knee-501875)
+
+To search for an intermediate support transition, branch the official SDK motor simulation for five successive 0.3 s segments. The search retains different floor load patterns and replays each finalist continuously into the same knee controller. It builds a library on three training people. Pose-based assignment is fixed before fitting and the fourth person enters scoring only. The output separates physical holds after the dedicated knee command from tracking and holding on the original roll timeline.
+
+```bash
+python -m pm01.roll_support_search --parent "$OUT/roll-to-knee-preparation" --roll-panel "$ROLL_PANEL" \
+  --knee-panel "$KNEE_TRAIN_PANEL" --checkpoint "$KNEE_SONIC" --output "$OUT/roll-support-search"
+```
