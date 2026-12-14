@@ -1773,3 +1773,14 @@ python -m pm01.floor_demo_dataset --audit-path "$OUT/additional/audit.json" --ca
 ```
 
 The matched data-expansion run uses the same initial checkpoint as the nine-example run. Keep the original `demonstrations` directory and use `{"frames_per_source":4,"weight":0.10,"seed":552520,"extra_frames_per_batch":36,"extra_seed":552729}` in `demo-loss.json`. Each PPO minibatch receives 36 original frames and 36 frames from the additional recordings. The extra sampler draws a recording uniformly before drawing its frame. Checkpoint receipts store the observed counts per recording and the MSE for each group. SDK tests use ordinary policy feedback on both sets and retain the original held-out floor panels for model selection.
+
+The matched 36+36 action-supervision trial delivered 1,728,000 samples per cohort. With ordinary feedback in the SDK, the nine original physical rises held for two seconds in 18/18, 18/18 and 14/18 cases at 0, 20 and 40 ms. Adding the new people improved the 40 ms result on their training references from 17/38 to 29/38. Neither teacher produced an upper-body-loaded two-second hold on either held-out floor panel at any of the four checkpoints. [Matched SDK results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-transfer-demo-sdk-553954)
+
+To train with the achieved trajectories as motion commands during PPO, prepare a fresh teacher directory from the matched supervision run. The preparation splits each participating raw motion's draw probability equally with its physical replay, preserves the original examples and action supervision, and builds contact, center-of-mass and stationary-clearance tables for the longer references. The two raw held-out SDK panels and their physical termination conditions remain the criteria for distillation.
+
+```bash
+python -m pm01.prepare_achieved_rollouts --parent "$MIXED" \
+  --original-capture "$OUT/repaired/audit.json" --original-audit "$OUT/motors/audit.json" \
+  --extra-capture "$OUT/additional/capture.json" --extra-audit "$OUT/additional/audit.json" \
+  --output "$NEXT_ROLLOUT"
+```
