@@ -82,6 +82,10 @@ def achieved_rows(parent, capture, audit, dataset, cohort, raw):
 def prepare(parent, original_capture, original_audit, extra_capture, extra_audit, output):
     if output.exists():
         raise FileExistsError(output)
+    prior = read(parent / "decision.json")
+    initial = digest(parent / "teacher/initial.pt")
+    if initial != prior["source_actor_critic_adam_scheduler"]:
+        raise ValueError("The initial checkpoint differs from the matched teacher protocol")
     floor = read(parent / "lying-training-panel.json")["motions"]
     raw = {r["key"]: r for r in floor}
     clips = read(parent / "data/manifest.json")["clips"]
@@ -157,6 +161,20 @@ def prepare(parent, original_capture, original_audit, extra_capture, extra_audit
         write(
             stage / "stationary-clearances.json",
             dict(panel=digest(panel), resets=digest(stage / "floor_resets.json"), targets=targets),
+        )
+        write(
+            stage / "decision.json",
+            dict(
+                source_actor_critic_adam_scheduler=initial,
+                parent_teacher=prior["parent_teacher"],
+                updates=prior["updates"],
+                parent_protocol=digest(parent / "decision.json"),
+                parent_library=digest(parent / "data/train.pkl"),
+                paired_library=resets["source_manifest"],
+                paired_motions=len(motions),
+                paired_probability=sum(r["weight"] for r in clips if r["key"] in paired),
+                independent_test_used=False,
+            ),
         )
         stage.rename(output)
 
