@@ -1846,3 +1846,16 @@ For an offline get-up request, `floor_task_rehearsal` tests the native command a
 python -m pm01.floor_task_rehearsal --work "$NEXT_ROLLOUT" \
   --queue-study "$OUT/floor-queue-feedback" --output "$OUT/floor-task-rehearsal"
 ```
+
+On the 30 training recordings, zero-delay rehearsal produced a loaded rise and two seconds of standing in 56/60 archived and 55/60 fresh starts. The first-ranked linear reference achieved 37/60 and 33/60. Ten recordings from seven people improved on both pairs, and every earlier success was retained. At 40 ms rehearsal achieved 52/60 on each pair and lost four paired control successes in each. Original-clock tracking followed by a hold scored zero in all arms. [Paired training results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-floor-rehearsal-555331)
+
+The separate-person evaluation uses the qualified zero-delay teacher command. It extracts supported starts from original validation recordings, excludes all previously used get-up evaluation people and teacher training people, and retains every window that passes geometry checks. It freezes command choices before scoring four fresh reset perturbations. Results include the denominator of original sources, people, and windows.
+
+```bash
+python -m pm01.fresh_floor_geometry --work "$NEXT_ROLLOUT" --rehearsal "$OUT/floor-task-rehearsal" \
+  --previous "$OUT/linear-getup-validation" --catalog "$CATALOG" --bones "$BONES_ROOT" \
+  --output "$OUT/floor-rehearsal-validation/geometry"
+python -m pm01.floor_rehearsal_validation --work "$NEXT_ROLLOUT" --rehearsal "$OUT/floor-task-rehearsal" \
+  --previous "$OUT/linear-getup-validation" --catalog "$CATALOG" \
+  --panel "$OUT/floor-rehearsal-validation/geometry/motions.json" --output "$OUT/floor-rehearsal-validation"
+```
