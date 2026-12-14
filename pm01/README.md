@@ -1859,3 +1859,12 @@ python -m pm01.floor_rehearsal_validation --work "$NEXT_ROLLOUT" --rehearsal "$O
   --previous "$OUT/linear-getup-validation" --catalog "$CATALOG" \
   --panel "$OUT/floor-rehearsal-validation/geometry/motions.json" --output "$OUT/floor-rehearsal-validation"
 ```
+
+In the zero-delay get-up validation, the 39 source recordings from nine people yielded 28 qualifying windows from 14 recordings and three people. Each of the five commands had zero loaded rises with two seconds of standing in 112 scored starts. In the planned arm the robot began on the floor in 110 starts, and none reached standing at the end of the source motion. The teacher did not qualify for distillation. [Window-level physical results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-floor-rehearsal-validation-555331)
+
+The following simulation fits a shared joint correction to the frozen teacher on stationary training rolls. It uses measured body tilt and floor loads under the arms and feet. Selection uses the physical rise, foot loading and standing at the end of the source. Raw reference tracking is measured separately. One training person and two perturbed starts are reserved until the fitted weights are locked.
+
+```bash
+python -m pm01.roll_righting_feedback --work "$NEXT_ROLLOUT" --panel "$ROLL_PANEL" \
+  --output "$OUT/roll-righting-feedback"
+```
