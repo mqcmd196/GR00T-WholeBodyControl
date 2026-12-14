@@ -1886,3 +1886,5 @@ To search for an intermediate support transition, branch the official SDK motor 
 python -m pm01.roll_support_search --parent "$OUT/roll-to-knee-preparation" --roll-panel "$ROLL_PANEL" \
   --knee-panel "$KNEE_TRAIN_PANEL" --checkpoint "$KNEE_SONIC" --output "$OUT/roll-support-search"
 ```
+
+On the same 16 training evaluation starts, the search increased the mean vertical component of the pelvis up axis at handoff from 0.080 to 0.402. Mean base speed at the switch increased from 0.236 to 0.511 m/s. For A416, excluded from search, the up component decreased from 0.062 to −0.331 and the trunk and arms still carried floor load in both starts. The dedicated two-second stand and the original-clock tracking-and-stand each scored 0/16. The 0 ms mode did not qualify for evaluation on other people. [Physical rollouts and paired scores](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-roll-support-search-501875)
