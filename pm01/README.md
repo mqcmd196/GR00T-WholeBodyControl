@@ -1804,3 +1804,14 @@ python -m pm01.floor_native_trajectory_search --work "$NEXT_ROLLOUT" \
   --prefix "$OUT/native-command-prefix" --deep-panel "$FLOOR_TRAINING_PANEL" \
   --output "$OUT/native-trajectory-search"
 ```
+
+Across six native training recordings, 1,870 simulated proposals improved first-failure time from a stationary start on five. The two deep starts still breached the pelvis orientation limit at heights of 0.15 and 0.09 m. The other four first breached distal height or foot position. None achieved loaded standing for two seconds. Fixed offsets and ordinary feedback each scored 0/12 at both 0 and 40 ms from perturbed starts. The collection gate closed. [SDK traces and offsets](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-native-trajectory-search-555331)
+
+`pm01.floor_reference_phase` tests whether a previously achieved rise can supply the teacher's input while the requested motion keeps its own clock. It excludes the requested person's recordings throughout the donor chain. It compares the original command with the same donor played on a linear clock and on a clock matched to the requested poses. This offline procedure uses the whole requested motion. The SDK records the first original tracking failure and separately measures physical standing through a two-second hold even after a tracking failure.
+
+```bash
+python -m pm01.floor_reference_phase --work "$NEXT_ROLLOUT" \
+  --prior "$OUT/native-trajectory-search" --prefix "$OUT/native-command-prefix" \
+  --original-capture "$OUT/repaired/audit.json" --added-capture "$OUT/additional/capture.json" \
+  --output "$OUT/floor-reference-phase"
+```
