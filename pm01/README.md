@@ -1784,3 +1784,13 @@ python -m pm01.prepare_achieved_rollouts --parent "$MIXED" \
   --extra-capture "$OUT/additional/capture.json" --extra-audit "$OUT/additional/audit.json" \
   --output "$NEXT_ROLLOUT"
 ```
+
+In the paired rollout run, the teacher received 1,139,486 control frames on the nine original achieved rises and 2,644,530 on the nineteen additional rises. On the additional **training** references, ordinary feedback held standing on 36/38, 35/38 and 30/38 SDK cases at 0, 20 and 40 ms. The matched teacher scored 22/38, 26/38 and 29/38. On the raw held-out BONES and older floor panels both teachers scored zero loaded two-second holds at all four checkpoints. The final paired-rollout teacher crossed its first limit below 0.30 m pelvis height on all 60 BONES and 18 older SDK-damping floor starts. [SDK results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-achieved-roll-sdk-555331)
+
+The native-command experiment replays each recorded motor command from its original physical start while providing the original retargeted motion to the teacher. It keeps the action labels from the continuous prefix before the first tracking failure. The correction acts in the first 25 control ticks while the measured pelvis is below 0.45 m. Each fit excludes the evaluation person's recipient and donor recordings. The underlying PPO teacher has already trained on these motions. The SDK evaluates each fold on both the original raw commands and the achieved commands at two delays and two perturbed starts.
+
+```bash
+python -m pm01.floor_native_command_prefix --work "$NEXT_ROLLOUT" \
+  --original-audit "$OUT/motors/audit.json" --extra-audit "$OUT/additional/audit.json" \
+  --output "$OUT/native-command-prefix"
+```
