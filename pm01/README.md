@@ -1827,3 +1827,5 @@ python -m pm01.floor_linear_validation --work "$NEXT_ROLLOUT" --training "$OUT/f
   --search "$OUT/native-trajectory-search" --bones "$BONES_LYING_PANEL" --lafan "$LAFAN_FLOOR_PANEL" \
   --exercise "$OUT/exercise-validation/motions.json" --output "$OUT/linear-getup-validation"
 ```
+
+On 20 validation windows from eight recordings and three people, the teacher reproduced the six training donor choices and the 14 archived native controls. On the new BONES exercise participant, functional holds changed from 2/12 to 9/12 at 0 ms and from 6/12 to 4/12 at 40 ms. One elbow-start window gained a hold in all four conditions. Four previous successes were lost at 40 ms across two windows of a single recording. Both commands scored 0/20 per delay on the separate BONES lying participant and 0/8 per delay on the older LAFAN floor recording. The functional command missed the two-person replication and retention criteria. The ordinary SONIC checkpoint remains 400798/500. [Validation cases and screening records](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-linear-getup-validation-555331)
