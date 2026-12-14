@@ -16,7 +16,7 @@ from pm01.evaluate import settings
 from pm01.paths import digest, read, write
 from pm01.prepare_sdk_getup import robot
 from pm01.sdk_getup_batch import SDKBatch
-from pm01.sdk_getup_policy import Getup, posture_reward, sdk_action
+from pm01.sdk_getup_policy import Getup, policy_state, posture_reward, sdk_action
 
 
 def advantages(rewards, values, following, end):
@@ -69,13 +69,14 @@ class Starts:
                 batch.reset_one(i, q, np.zeros(batch.sdk.m.nv), np.zeros(24))
 
 
-def save(path, net, opt, step, spec, bc_error):
+def save(path, net, opt, step, spec, bc_error, base_updates=0):
     tmp = path.with_suffix(".tmp")
     torch.save(
         dict(
             model=net.state_dict(),
             optimizer=opt.state_dict(),
             updates=step,
+            cumulative_updates=base_updates + step,
             dataset=spec["dataset"],
             bc_error=bc_error,
         ),
@@ -84,9 +85,30 @@ def save(path, net, opt, step, spec, bc_error):
     tmp.replace(path)
 
 
-def train(work, updates, envs, rollout, threads, bc_steps, device, publish):
-    if min(updates, envs, rollout, threads, bc_steps) < 1 or envs * rollout < 8:
+def restore(checkpoint, net, opt, dataset):
+    ck = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    if ck["dataset"] != dataset or ck["updates"] < 1 or not ck["optimizer"]["state"]:
+        raise ValueError("Expected a trained checkpoint on the same dataset")
+    weights = ck["model"]
+    for key in ("actor.0.weight", "value.0.weight"):
+        extra = net.state_dict()[key].shape[1] - weights[key].shape[1]
+        if extra not in (0, 3):
+            raise ValueError("Incompatible observation columns")
+        weights[key] = F.pad(weights[key], (0, extra))
+    net.load_state_dict(weights)
+    opt.load_state_dict(ck["optimizer"])
+    for param in (net.actor[0].weight, net.value[0].weight):
+        for key in ("exp_avg", "exp_avg_sq"):
+            old = opt.state[param][key]
+            opt.state[param][key] = F.pad(old, (0, param.shape[1] - old.shape[1]))
+    return ck.get("cumulative_updates", ck["updates"])
+
+
+def train(work, updates, envs, rollout, threads, bc_steps, device, publish, resume_checkpoint=None, braking=False):
+    if min(updates, envs, rollout, threads) < 1 or envs * rollout < 8 or bc_steps < 0:
         raise ValueError("Expected positive resources and at least eight samples")
+    if (resume_checkpoint is None) != (bc_steps > 0) or (braking and resume_checkpoint is None):
+        raise ValueError("Use imitation for an initial run, or --bc-steps 0 with a trained checkpoint")
     if (work / "train-started.json").exists():
         raise FileExistsError("Training run already started")
     spec = read(work / "dataset.json")
@@ -100,13 +122,19 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish):
     sdk = robot(settings())
     if source["names"].tolist() != sdk.names:
         raise ValueError("Joint order mismatch")
-    batch = SDKBatch(sdk, envs, threads, work / "native")
+    batch = SDKBatch(sdk, envs, threads, work / "native", include_planar=braking)
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("Missing allocated GPU")
-    net = Getup().to(device)
+    net = Getup(inputs=83 if braking else 80).to(device)
     samples, labels = [torch.as_tensor(source[k], device=device) for k in ("obs", "labels")]
     if samples.shape != (len(labels), 80) or len(samples) != spec["frames"]:
         raise ValueError("Unpaired physical labels")
+    if braking:
+        base = Rotation.from_quat(source["qpos"][:, 3:7], scalar_first=True)
+        velocity = source["qvel"][:, :3].copy()
+        velocity[:, 2] = 0
+        extra = torch.as_tensor(base.inv().apply(velocity), device=device, dtype=samples.dtype)
+        samples = torch.cat((samples, extra), dim=-1)
 
     def demo(n):
         index = demo_indices(rng, source["lengths"], n)
@@ -120,7 +148,7 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish):
             project="GEAR_SONIC_PM01_EDU",
             group="pm01-command-recovery",
             id=f"pm01-sdk-direct-getup-{os.environ['SLURM_JOB_ID']}",
-            name="Native SDK direct floor-to-stand PPO",
+            name="SDK get-up with standing braking" if braking else "Native SDK direct floor-to-stand PPO",
             dir=str(work),
             resume="never",
             config=dict(
@@ -130,6 +158,8 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish):
                 threads=threads,
                 bc_steps=bc_steps,
                 dataset=spec["dataset"],
+                braking=braking,
+                parent=digest(resume_checkpoint) if resume_checkpoint else None,
             ),
         )
     started = time.monotonic()
@@ -146,10 +176,17 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish):
             demonstrations=len(spec["sources"]),
             frames=spec["frames"],
             dataset=spec["dataset"],
+            parent=digest(resume_checkpoint) if resume_checkpoint else None,
+            actor_inputs=samples.shape[1],
         ),
     )
     try:
-        opt = torch.optim.Adam(net.actor.parameters(), lr=5e-4)
+        opt = torch.optim.Adam(net.parameters(), lr=2e-4)
+        base_updates = 0
+        if resume_checkpoint is not None:
+            base_updates = restore(resume_checkpoint, net, opt, spec["dataset"])
+        else:
+            opt = torch.optim.Adam(net.actor.parameters(), lr=5e-4)
         probe = torch.arange(0, len(samples), 4, device=device)
         with torch.no_grad():
             before = F.mse_loss(net.actor(samples[probe]), labels[probe]).item()
@@ -164,8 +201,13 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish):
             after = F.mse_loss(net.actor(samples[probe]), labels[probe]).item()
         if not np.isfinite(after):
             raise RuntimeError("Nonfinite imitation warm start")
-        opt = torch.optim.Adam(net.parameters(), lr=2e-4)
-        save(work / "update-0.pt", net, opt, 0, spec, after)
+        if resume_checkpoint is None:
+            opt = torch.optim.Adam(net.parameters(), lr=2e-4)
+        else:
+            # Pair reset draws and exploration noise across differently sized input layers.
+            rng = np.random.default_rng(723001)
+            torch.manual_seed(723001)
+        save(work / "update-0.pt", net, opt, 0, spec, after, base_updates)
         write(
             work / "bc.json",
             dict(
@@ -179,7 +221,7 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish):
         starts = Starts(source, rng)
         groups = np.full(envs, "", dtype="<U5")
         age = np.zeros(envs, int)
-        starts.reset(batch, range(envs), groups, False)
+        starts.reset(batch, range(envs), groups, resume_checkpoint is not None)
         # Stagger the first time limit without skipping any physics from reset.
         horizon = rng.integers(140, 281, envs)
         cp = sorted(set([0, updates, *range(400, updates + 1, 400)]))
@@ -187,17 +229,23 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish):
         for update in range(1, updates + 1):
             trajectory = []
             stable_ticks = 0
+            standing_speed_sum = 0.0
+            slow_standing_ticks = 0
             total_reward = 0.0
             net.eval()
             with torch.no_grad():
                 for t in range(rollout):
-                    policy_obs = state[:, :80]
+                    policy_obs = policy_state(state)
                     dist = net.distribution(policy_obs)
                     act = dist.sample()
                     cmds = sdk_action(sdk, act.cpu().numpy())
                     after_step = torch.as_tensor(batch.step(cmds), device=device)
-                    reward, stable = posture_reward(after_step, state, after_step[:, 48:72], state[:, 48:72])
+                    reward, stable = posture_reward(
+                        after_step, state, after_step[:, 48:72], state[:, 48:72], braking=braking
+                    )
                     stable_ticks += stable.sum().item()
+                    standing_speed_sum += (stable * after_step[:, 86]).sum().item()
+                    slow_standing_ticks += (stable & (after_step[:, 86] <= 0.10)).sum().item()
                     total_reward += reward.sum().item()
                     names, counts = np.unique(groups, return_counts=True)
                     starts.env_frames.update(dict(zip(names.tolist(), counts.tolist(), strict=True)))
@@ -210,13 +258,13 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish):
                             dist.log_prob(act).sum(-1),
                             net.value(policy_obs).flatten(),
                             reward,
-                            net.value(after_step[:, :80]).flatten(),
+                            net.value(policy_state(after_step)).flatten(),
                             torch.from_numpy(done.copy()).to(device),
                         )
                     )
                     ids = np.flatnonzero(done)
                     if len(ids):
-                        starts.reset(batch, ids, groups, update > updates // 4)
+                        starts.reset(batch, ids, groups, resume_checkpoint is not None or update > updates // 4)
                         age[ids] = 0
                         horizon[ids] = 280
                         state = torch.as_tensor(batch.step(), device=device)
@@ -256,6 +304,10 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish):
                 reward=total_reward / n,
                 upright_feet_only_fraction=stable_ticks / n,
                 action_std=float(net.log_std.detach().clamp(-3.5, 0).exp().mean()),
+                cumulative_updates=base_updates + update,
+                stable_ticks=stable_ticks,
+                slow_standing_ticks=slow_standing_ticks,
+                standing_speed_m_s=standing_speed_sum / stable_ticks if stable_ticks else None,
                 elapsed_s=time.monotonic() - started,
             )
             if update == 1 or update % 10 == 0 or update in cp:
@@ -263,7 +315,7 @@ def train(work, updates, envs, rollout, threads, bc_steps, device, publish):
                 if run:
                     run.log(progress, step=update)
             if update in cp:
-                save(work / f"update-{update}.pt", net, opt, update, spec, after)
+                save(work / f"update-{update}.pt", net, opt, update, spec, after, base_updates)
                 write(work / f"progress-{update}.json", progress)
         write(
             work / "complete.json",
@@ -291,4 +343,6 @@ if __name__ == "__main__":
     p.add_argument("--bc-steps", type=int, default=1500)
     p.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     p.add_argument("--publish", action="store_true")
+    p.add_argument("--resume-checkpoint", type=Path)
+    p.add_argument("--braking", action="store_true")
     train(**vars(p.parse_args()))

@@ -6,10 +6,16 @@ from torch import nn
 
 
 class Getup(nn.Module):
-    def __init__(self):
+    def __init__(self, inputs=80):
         super().__init__()
-        self.actor = nn.Sequential(nn.Linear(80, 256), nn.ELU(), nn.Linear(256, 256), nn.ELU(), nn.Linear(256, 24))
-        self.value = nn.Sequential(nn.Linear(80, 256), nn.ELU(), nn.Linear(256, 256), nn.ELU(), nn.Linear(256, 1))
+        if inputs not in (80, 83):
+            raise ValueError("Unexpected SDK observation width")
+        self.actor = nn.Sequential(
+            nn.Linear(inputs, 256), nn.ELU(), nn.Linear(256, 256), nn.ELU(), nn.Linear(256, 24)
+        )
+        self.value = nn.Sequential(
+            nn.Linear(inputs, 256), nn.ELU(), nn.Linear(256, 256), nn.ELU(), nn.Linear(256, 1)
+        )
         self.log_std = nn.Parameter(torch.full((24,), -1.35))
 
     def distribution(self, x):
@@ -21,7 +27,13 @@ def sdk_action(sdk, delta):
     return ((np.clip(sdk.offset + delta, lo, hi) - sdk.offset) / sdk.scale).clip(-20, 20)
 
 
-def posture_reward(observed, previous, delta, prior_delta):
+def policy_state(state):
+    if state.shape[-1] == 90:
+        return torch.cat((state[..., :80], state[..., 87:90]), dim=-1)
+    return state[..., :80]
+
+
+def posture_reward(observed, previous, delta, prior_delta, *, braking=False):
     def potential(x):
         h = (x[:, 78] / 0.70).clamp(0, 1)
         up = ((x[:, 74] + 1) * 0.5).clamp(0, 1)
@@ -36,5 +48,10 @@ def posture_reward(observed, previous, delta, prior_delta):
         + 0.08 * posture
         + stable.float() * (1.0 + torch.exp(-observed[:, 86].square() * 4))
     )
+    if braking:
+        # Integrating planar speed bounds horizontal drift over a standing window.
+        # 0.10 m/s sustained for two seconds consumes the 0.20 m displacement allowance.
+        speed = observed[:, 86]
+        reward = reward + stable.float() * (torch.exp(-(speed / 0.10).square()) - 2 * speed.clamp(max=2))
     effort = (delta - prior_delta).square().mean(-1)
     return reward - 0.025 * effort, stable

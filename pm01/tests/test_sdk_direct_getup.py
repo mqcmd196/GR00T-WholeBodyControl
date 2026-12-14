@@ -29,3 +29,46 @@ def test_demo_draws_equal_recordings_before_frames():
     rng = np.random.default_rng(223)
     indices = demo_indices(rng, np.array([1, 100]), 10000)
     assert abs(np.mean(indices == 0) - 0.5) < 0.02 and indices.min() == 0 and indices.max() == 100
+
+
+def test_braking_uses_planar_state_and_rewards_stopping_only_on_feet():
+    from pm01.sdk_getup_policy import policy_state
+
+    obs = torch.zeros(3, 90)
+    obs[:, 74] = 1
+    obs[:, 78] = 0.70
+    obs[:2, 85] = 1
+    obs[1:, 86] = 0.6
+    obs[1:, 87] = -0.6
+    policy = policy_state(obs)
+    assert policy.shape == (3, 83)
+    torch.testing.assert_close(policy[:, -3:], obs[:, 87:])
+    d = torch.zeros(3, 24)
+    basic, stable = posture_reward(obs, obs, d, d)
+    braking, active = posture_reward(obs, obs, d, d, braking=True)
+    assert torch.equal(active, stable)
+    assert braking[0] > basic[0] and braking[1] < basic[1] and braking[2] == basic[2]
+
+
+def test_resume_keeps_actor_critic_and_adam_when_adding_velocity(tmp_path):
+    from pm01.sdk_getup_policy import Getup
+    from pm01.train_sdk_getup import restore, save
+
+    parent = Getup()
+    opt = torch.optim.Adam(parent.parameters(), lr=0.0002)
+    x = torch.randn(5, 80)
+    (parent.actor(x).sum() + parent.value(x).sum() + parent.log_std.sum()).backward()
+    opt.step()
+    path = tmp_path / "parent.pt"
+    save(path, parent, opt, 1, {"dataset": "demo"}, 0.0, base_updates=1599)
+    net = Getup(83)
+    child_opt = torch.optim.Adam(net.parameters(), lr=0.0002)
+    assert restore(path, net, child_opt, "demo") == 1600
+    y = torch.cat((x, torch.randn(5, 3)), dim=1)
+    for src, dst in ((parent.actor, net.actor), (parent.value, net.value)):
+        torch.testing.assert_close(dst(y), src(x))
+        assert dst[0].weight[:, 80:].count_nonzero() == 0
+        for key in ("exp_avg", "exp_avg_sq"):
+            moments = child_opt.state[dst[0].weight][key]
+            torch.testing.assert_close(moments[:, :80], opt.state[src[0].weight][key])
+            assert moments[:, 80:].count_nonzero() == 0

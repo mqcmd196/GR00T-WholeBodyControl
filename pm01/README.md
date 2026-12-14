@@ -1918,3 +1918,16 @@ python -m pm01.eval_sdk_getup --work "$RUN" \
 ```
 
 The actor observes the robot and commands its 24 joints at 50 Hz. It learns first from physically successful motor demonstrations, then from PPO with independent 500 Hz simulation per environment. The training metrics count actual control frames from roll, knee and demonstration starts. Checkpoint selection uses three training roll recordings and six positive knee recordings. After selection the serial SDK evaluates eight roll recordings at two paired starts, including A416, who was excluded from fitting. The score records original motion tracking, loaded standing for two seconds and preservation of the knee controls separately. These measurements cover zero command delay. A separate-person confirmation is warranted only if gains repeat at both starts for at least two people including A416, all twelve knee controls stand and every previous roll success is preserved.
+
+In the first direct SDK trial, 8 of the 16 paired rolls reached the standing criterion by the source boundary. All 16 exceeded the 0.20 m horizontal displacement limit over the subsequent two seconds (median 0.73 m). Two stayed upright on foot support for all 100 ticks. No roll passed the full hold, and the direct teacher preserved 0/12 original knee holds. The separate knee SONIC command had passed all 12. [Matched SDK measurements](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-direct-getup-sdk-review-558183)
+
+To compare more training with explicit braking after standing, give each arm its own work directory containing the same prepared dataset. Start both from the trained teacher checkpoint and use the same PPO budget. The braking arm adds the body-frame components of the measured horizontal velocity and rewards slowing down on upright foot support. New input columns start at zero in the actor, critic and Adam moments. Both arms continue the previous optimizer and start fresh physical episodes with the same seed.
+
+```bash
+python -m pm01.train_sdk_getup --work "$DURATION" --resume-checkpoint "$PARENT" \
+  --bc-steps 0 --updates 3200 --publish
+python -m pm01.train_sdk_getup --work "$BRAKING" --resume-checkpoint "$PARENT" \
+  --bc-steps 0 --updates 3200 --braking --publish
+```
+
+Use `--fit-only` with the SDK evaluator on both runs. Choose the arm using the recorded checkpoint ranks before running `--paired-only` on that arm. Each score includes the physical recovery boundary, two seconds of foot support, horizontal drift, and tracking on the original motion clock.

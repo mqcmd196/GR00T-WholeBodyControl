@@ -68,7 +68,7 @@ def build(cache):
 
 
 class SDKBatch:
-    def __init__(self, sdk, n, threads, cache):
+    def __init__(self, sdk, n, threads, cache, *, include_planar=False):
         self.sdk = sdk
         self.lib = ctypes.CDLL(str(build(cache)))
         self.stepper = self.lib.pm01_step
@@ -98,7 +98,8 @@ class SDKBatch:
         for b in range(1, sdk.m.nbody):
             self.regions[b] = GROUPS.index("foot" if b in sdk.feet else contact_region(sdk.m.body(b).name))
         self.previous = np.zeros((n, 24))
-        self.out = np.zeros((n, 87), np.float32)
+        self.out = np.zeros((n, 90), np.float32)
+        self.columns = 90 if include_planar else 87
 
     def reset_one(self, i, qpos, qvel, previous):
         data = self.data[i]
@@ -136,4 +137,4 @@ class SDKBatch:
         )
         if failed:
             raise FloatingPointError("Invalid native SDK state or interrupted simulation clock")
-        return self.out.copy()
+        return self.out[:, : self.columns].copy()

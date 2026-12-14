@@ -11,7 +11,7 @@ extern "C" int pm01_step(const mjModel* m, mjData** states, int n, int threads, 
 #pragma omp parallel for num_threads(threads) schedule(static) reduction(| : invalid)
   for (int i = 0; i < n; ++i) {
     mjData* d = states[i];
-    float* out = obs + 87 * i;
+    float* out = obs + 90 * i;
     const double* action = actions + i * joints;
     const double start_time = d->time;
     for (int s = 0; s < ticks; ++s) {
@@ -56,7 +56,9 @@ extern "C" int pm01_step(const mjModel* m, mjData** states, int n, int threads, 
     }
     out[85]=foot && !other;
     out[86]=std::hypot(d->qvel[0],d->qvel[1]);
-    for (int k=0;k<87;++k) if (!std::isfinite(out[k])) invalid=1;
+    for (int k=0;k<3;++k)
+      out[87+k]=d->qvel[0]*d->xmat[9*base+k] + d->qvel[1]*d->xmat[9*base+3+k];
+    for (int k=0;k<90;++k) if (!std::isfinite(out[k])) invalid=1;
   }
   return invalid;
 }

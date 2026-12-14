@@ -37,9 +37,13 @@ class StandCommand(StandHandoff):
             self.boundaries[str(t)] = dict(
                 height_m=float(data.xpos[sdk.base, 2]),
                 up=float(data.xmat[sdk.base, 8]),
+                speed_xy_m_s=float(loads[6]),
                 load_body_weights=dict(zip(GROUPS, loads[:5].tolist(), strict=True)),
             )
         x = features(sdk, data, self.previous)
+        if self.net.actor[0].in_features == 83:
+            rotation = data.xmat[sdk.base].reshape(3, 3)
+            x = np.r_[x, data.qvel[:2] @ rotation[:2]].astype(np.float32)
         action = sdk_action(sdk, self.net.actor(torch.from_numpy(x)).numpy())
         self.previous = action
         return torch.from_numpy(action)
@@ -85,7 +89,7 @@ def selection_rank(roll, knee):
 
 
 @torch.inference_mode()
-def review(work, roll_panel, knee_panel, preparation, curriculum):
+def review(work, roll_panel, knee_panel, preparation, curriculum, fit_only=False, paired_only=False):
     torch.set_num_threads(1)
     data = read(work / "dataset.json")
     finish = read(work / "complete.json")
@@ -109,7 +113,7 @@ def review(work, roll_panel, knee_panel, preparation, curriculum):
     refs = load_floor_references(cfg, roll_rows + knees)
     fit = data["fit"]
     donors = prior["assigned"]
-    net = Getup().eval()
+    net = Getup(read(work / "train-started.json").get("actor_inputs", 80)).eval()
 
     def load(i):
         path = work / f"update-{i}.pt"
@@ -123,19 +127,28 @@ def review(work, roll_panel, knee_panel, preparation, curriculum):
     def roll(k, seed):
         return evaluate(s, cfg, net, refs[k], seed, PREP + len(refs[donors[k]]["future"]))
 
-    probes = []
-    for i in sorted(map(int, finish["checkpoints"])):
-        load(i)
-        r = [roll(k, 0) for k in fit]
-        kn = [evaluate(s, cfg, net, refs[k], 0, len(refs[k]["future"])) for k in data["knee_keys"]]
-        rank = selection_rank(r, kn)
-        probes.append(dict(update=i, rank=list(rank), roll=r, knee=kn))
-        write(work / "fit-probes.json", probes)
+    if paired_only:
+        probes = read(work / "fit-probes.json")
+        if read(work / "selection.json")["fit_probes"] != digest(work / "fit-probes.json") or [
+            p["update"] for p in probes
+        ] != sorted(map(int, finish["checkpoints"])):
+            raise ValueError("Missing or changed checkpoint selection")
+    else:
+        probes = []
+        for i in sorted(map(int, finish["checkpoints"])):
+            load(i)
+            r = [roll(k, 0) for k in fit]
+            kn = [evaluate(s, cfg, net, refs[k], 0, len(refs[k]["future"])) for k in data["knee_keys"]]
+            rank = selection_rank(r, kn)
+            probes.append(dict(update=i, rank=list(rank), roll=r, knee=kn))
+            write(work / "fit-probes.json", probes)
     i = max(probes, key=lambda p: p["rank"])["update"]
     locked = work / "selection.json"
     write_frozen(
         locked, dict(update=i, sha256=finish["checkpoints"][str(i)], fit_probes=digest(work / "fit-probes.json"))
     )
+    if fit_only:
+        return
     load(i)
     checks = {}
     gains = []
@@ -191,4 +204,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     for key in ("work", "roll-panel", "knee-panel", "preparation", "curriculum"):
         p.add_argument("--" + key, type=Path, required=True)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--fit-only", action="store_true")
+    mode.add_argument("--paired-only", action="store_true")
     review(**vars(p.parse_args()))
