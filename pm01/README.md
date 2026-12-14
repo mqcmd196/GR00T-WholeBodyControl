@@ -1794,3 +1794,5 @@ python -m pm01.floor_native_command_prefix --work "$NEXT_ROLLOUT" \
   --original-audit "$OUT/motors/audit.json" --extra-audit "$OUT/additional/audit.json" \
   --output "$OUT/native-command-prefix"
 ```
+
+Across 28 paired training recordings, 465 measured startup actions met the original tracking limits. The additional fits left out one of 15 people at a time. Neither the baseline nor the fitted teacher achieved a loaded two-second hold on the native commands in any of the 56 cases at each delay. On the achieved commands, holds fell from 54/56 to 10/56 at 0 ms and from 46/56 to 17/56 at 40 ms. The prefix correction was rejected before held-out validation. [Physical cases and fitted weights](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-native-command-prefix-555331)
