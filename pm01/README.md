@@ -1898,3 +1898,23 @@ python -m pm01.knee_disturbance_curriculum --search "$OUT/roll-support-search" \
   --preparation "$OUT/roll-to-knee-preparation" --roll-panel "$ROLL_PANEL" \
   --knee-panel "$KNEE_TRAIN_PANEL" --checkpoint "$KNEE_SONIC" --output "$OUT/knee-disturbance-curriculum"
 ```
+
+#### Training an explicit stand-up teacher in the official SDK
+
+The post-handoff correction preserved all 12 original knee starts. It operated for 1,592 control ticks across the 16 paired roll starts, yet none led to two seconds of standing. This motivates training the motor policy from the first tick of a loaded roll. This experiment runs entirely in simulation. The resulting teacher has its own explicit get-up command. [Paired knee and roll results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-knee-disturbance-501875)
+
+With the SDK and motion assets configured as for the floor probes, run the following in a fresh output directory. The preparer replays the original knee controller, reads verified motor demonstrations, excludes reserved people and checks the parallel stepping code against the serial SDK. It requires the MuJoCo Python package with headers and a C++17 compiler with OpenMP. Each robot has its own MuJoCo state.
+
+```bash
+python -m pm01.prepare_sdk_getup --output "$RUN" \
+  --roll-panel "$ROLL_PANEL" --knee-panel "$KNEE_PANEL" \
+  --knee-controls "$PREPARATION/knee-controls.json" \
+  --checkpoint "$KNEE_SONIC" --demo-audit "$DEMONSTRATION_AUDIT"
+python -m pm01.train_sdk_getup --work "$RUN" --device cuda \
+  --envs 128 --rollout 32 --updates 1600 --bc-steps 1500 --threads 24 --publish
+python -m pm01.eval_sdk_getup --work "$RUN" \
+  --roll-panel "$ROLL_PANEL" --knee-panel "$KNEE_PANEL" \
+  --preparation "$PREPARATION" --curriculum "$POST_HANDOFF_CURRICULUM"
+```
+
+The actor observes the robot and commands its 24 joints at 50 Hz. It learns first from physically successful motor demonstrations, then from PPO with independent 500 Hz simulation per environment. The training metrics count actual control frames from roll, knee and demonstration starts. Checkpoint selection uses three training roll recordings and six positive knee recordings. After selection the serial SDK evaluates eight roll recordings at two paired starts, including A416, who was excluded from fitting. The score records original motion tracking, loaded standing for two seconds and preservation of the knee controls separately. These measurements cover zero command delay. A separate-person confirmation is warranted only if gains repeat at both starts for at least two people including A416, all twelve knee controls stand and every previous roll success is preserved.
