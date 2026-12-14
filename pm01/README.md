@@ -1718,3 +1718,5 @@ done
 python -m pm01.floor_drive_comparison --trace "$STUDY/sdk-trace.json" \
   --replays "$STUDY/physx-0.005.json" "$STUDY/physx-0.002.json" --output "$STUDY/comparison.json"
 ```
+
+For the SDK-only control, run `python -m pm01.floor_sdk_drive_replay --trace "$STUDY/sdk-trace.json" --output "$STUDY/sdk-step.json"`. With the original 2 ms physics interval this reproduced all 34 recorded trajectories. None of the 24 joint torque demands reached its actuator limit during those first 200 ms. Changing the SDK integration and explicit PD update interval to 5 ms gave median base orientation differences at 200 ms of 0.35° for the new rolls, 0.19° for other failed starts and 0.15° for successful starts.
