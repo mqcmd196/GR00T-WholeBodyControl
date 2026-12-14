@@ -1888,3 +1888,11 @@ python -m pm01.roll_support_search --parent "$OUT/roll-to-knee-preparation" --ro
 ```
 
 On the same 16 training evaluation starts, the search increased the mean vertical component of the pelvis up axis at handoff from 0.080 to 0.402. Mean base speed at the switch increased from 0.236 to 0.511 m/s. For A416, excluded from search, the up component decreased from 0.062 to −0.331 and the trunk and arms still carried floor load in both starts. The dedicated two-second stand and the original-clock tracking-and-stand each scored 0/16. The 0 ms mode did not qualify for evaluation on other people. [Physical rollouts and paired scores](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-roll-support-search-501875)
+
+The post-handoff curriculum keeps the searched motor preparation and knee reference fixed. It trains a bounded feedback correction for the knee policy on three training people. The first stages physically drive a robot from a demonstrated knee pose through 15 or 45 ticks of motor commands. The final stages start from the actual roll poses and preserve the full 75-tick preparation. The evaluation replays the 12 original knee controls and the 16 paired roll starts. Only the latter measure roll recovery. The pelvis, joint velocities, floor loads and policy history carry through the switch.
+
+```bash
+python -m pm01.knee_disturbance_curriculum --search "$OUT/roll-support-search" \
+  --preparation "$OUT/roll-to-knee-preparation" --roll-panel "$ROLL_PANEL" \
+  --knee-panel "$KNEE_TRAIN_PANEL" --checkpoint "$KNEE_SONIC" --output "$OUT/knee-disturbance-curriculum"
+```
