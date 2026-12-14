@@ -171,6 +171,28 @@ def evaluate_gate(results, method, metric, controls):
     return dict(gains=gains, losses=losses, eligible=len(gains) >= 2 and not losses)
 
 
+def choose_command(row, refs, donors, sdk, cfg):
+    """Use reference geometry and donor ancestry before executing either clock."""
+    native = refs[row["key"]]
+    n = len(native["future"])
+    options = {}
+    for donor, ancestry in donors.items():
+        if row["subject"] in ancestry["people"] or row["source"] in ancestry["sources"]:
+            continue
+        aligned, _ = align_reference(refs[donor], native)
+        cost = pose_cost(native, aligned, sdk.ee_ref, cfg.manager_env.terminations)
+        path, score = phase_path(cost)
+        m = len(aligned["future"])
+        clock = np.rint(path * (m - 1) / (n - 1)).astype(int)
+        options[donor] = dict(score=score, clock=clock.tolist())
+    if not options:
+        raise ValueError("No training donor outside all people in this lineage")
+    selected = min(options, key=lambda k: (options[k]["score"], k))
+    cmd, _ = align_reference(refs[selected], native)
+    linear = np.rint(np.linspace(0, len(cmd["future"]) - 1, n)).astype(int)
+    return selected, cmd, linear, options[selected]["clock"], {k: o["score"] for k, o in options.items()}
+
+
 @torch.inference_mode()
 def run(work, prior, prefix, original_capture, added_capture, output):
     torch.set_num_threads(1)
@@ -237,23 +259,7 @@ def run(work, prior, prefix, original_capture, added_capture, output):
         else:
             native = refs[key]
             n = len(native["future"])
-            options = {}
-            for donor, ancestry in donors.items():
-                if row["subject"] in ancestry["people"] or row["source"] in ancestry["sources"]:
-                    continue
-                aligned, _ = align_reference(refs[donor], native)
-                cost = pose_cost(native, aligned, sdk.ee_ref, cfg.manager_env.terminations)
-                path, score = phase_path(cost)
-                m = len(aligned["future"])
-                clock = np.rint(path * (m - 1) / (n - 1)).astype(int)
-                options[donor] = dict(score=score, clock=clock.tolist())
-            if not options:
-                raise ValueError("No training donor outside all people in this lineage")
-            selected = min(options, key=lambda k: (options[k]["score"], k))
-            cmd, _ = align_reference(refs[selected], native)
-            m = len(cmd["future"])
-            linear = np.rint(np.linspace(0, m - 1, n)).astype(int)
-            warped = options[selected]["clock"]
+            selected, cmd, linear, warped, scores = choose_command(row, refs, donors, sdk, cfg)
             checks = []
             for prev in previous[key]["checks"]:
                 seed = prev["seed"]
@@ -276,7 +282,7 @@ def run(work, prior, prefix, original_capture, added_capture, output):
                 subject=row["subject"],
                 group=row["study_group"],
                 donor=selected,
-                candidate_scores={k: o["score"] for k, o in options.items()},
+                candidate_scores=scores,
                 matched_clock=warped,
                 linear_clock=linear.tolist(),
                 checks=checks,

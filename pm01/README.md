@@ -1815,3 +1815,15 @@ python -m pm01.floor_reference_phase --work "$NEXT_ROLLOUT" \
   --original-capture "$OUT/repaired/audit.json" --added-capture "$OUT/additional/capture.json" \
   --output "$OUT/floor-reference-phase"
 ```
+
+On six training people, the original command gave zero functional holds across 12 cases at each delay. Linear playback gave 6/12 at 0 ms and 4/12 at 40 ms. Two people gained holds on all four repeats. Phase-aligned playback gave 4/12 and 2/12 and lost successes on one person. All three methods scored zero when standing also required uninterrupted tracking of the original motion. Only linear playback qualified for separate validation as a get-up command. These results use the direct teacher. [SDK case records](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-floor-phase-555331)
+
+`pm01.floor_linear_validation` repeats all six training donor selections before evaluating that fixed command. It reports physical holds by validation group, recording, person and delay. Overlapping windows from one recording count once toward the recording criterion. Generate the exercise panel with the existing `floor-exercise-validation` profile and include every geometry-passing window.
+
+```bash
+python -m pm01.lying_recovery_references --profile floor-exercise-validation \
+  --inventory "$INVENTORY" --bones "$BONES" --output "$OUT/exercise-validation"
+python -m pm01.floor_linear_validation --work "$NEXT_ROLLOUT" --training "$OUT/floor-reference-phase" \
+  --search "$OUT/native-trajectory-search" --bones "$BONES_LYING_PANEL" --lafan "$LAFAN_FLOOR_PANEL" \
+  --exercise "$OUT/exercise-validation/motions.json" --output "$OUT/linear-getup-validation"
+```
