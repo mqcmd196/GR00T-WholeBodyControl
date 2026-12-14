@@ -402,3 +402,28 @@ class FloorNeighborStartsCallback(FloorTrunkGeometryCallback):
             self.run.log(dict(update=step, neighbor_selected=used, neighbor_eligible=receipt["eligible"]))
             sampler.check_next = True
         return super().on_step_end(args, state, control, **kw)
+
+
+class FloorTiltRateCallback(FloorTrunkGeometryCallback):
+    """Save actual tilt tracking credit and independently measured angular rates."""
+
+    def on_train_begin(self, args, state, control, **kw):
+        super().on_train_begin(args, state, control, **kw)
+        command = kw["env"].motion_command
+        if hasattr(command, "pm01_floor_tilt"):
+            del command.pm01_floor_tilt
+
+    def on_step_end(self, args, state, control, **kw):
+        step = self.offset + state.global_step
+        if step == 1 or step % int(os.environ["PM01_SAVE_EVERY"]) == 0:
+            tracker = kw["env"].motion_command.pm01_floor_tilt
+            receipt = tracker.receipt()
+            active, slow, credited = map(sum, zip(*receipt["counts"], strict=True))
+            if not (0 < active <= receipt["frames"] and slow <= active and 0 < credited <= active
+                    and 0 < receipt["sums"][3] <= credited + .01 and receipt["readbacks"]):
+                raise RuntimeError("Floor tilt-rate reward is missing its physical exposure or readback")
+            write(self.out / f"tilt-rate-{step}.json", dict(update=step, **receipt))
+            self.run.log(dict(update=step, floor_tilt_active=active, floor_tilt_slow=slow,
+                              floor_tilt_mean_credit=receipt["sums"][3] / active))
+            tracker.check_next = True
+        return super().on_step_end(args, state, control, **kw)

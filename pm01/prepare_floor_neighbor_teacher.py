@@ -8,6 +8,30 @@ from tempfile import TemporaryDirectory
 from pm01.paths import digest, read, write
 
 
+def copy_floor_teacher_inputs(parent, stage):
+    """Copy immutable training and evaluation inputs into a fresh matched trial."""
+    (stage / "teacher").mkdir(parents=True)
+    for name in ("sources", "assets"):
+        (stage / name).symlink_to((parent / name).resolve(strict=True), target_is_directory=True)
+    shutil.copytree(parent / "data", stage / "data")
+    shutil.copytree(parent / "initial-sdk", stage / "initial-sdk")
+    for name in (
+        "contact.json",
+        "daily.json",
+        "floor_resets.json",
+        "floor-com.npz",
+        "floor-support.json",
+        "floor-support.npz",
+        "lying-training-panel.json",
+        "exercise-panel.json",
+        "stationary-clearances.json",
+        "trunk-geometry.json",
+    ):
+        shutil.copy2(parent / name, stage / name)
+    for name in ("initial.pt", "last.pt"):
+        shutil.copy2(parent / "teacher/initial.pt", stage / "teacher" / name)
+
+
 def prepare(parent, study, output):
     parent = parent.resolve(strict=True)
     study = study.resolve(strict=True)
@@ -33,26 +57,7 @@ def prepare(parent, study, output):
         raise ValueError("Expected the SDK trunk geometry teacher callback")
     with TemporaryDirectory(dir=output.parent) as temporary:
         stage = Path(temporary) / "work"
-        (stage / "teacher").mkdir(parents=True)
-        for name in ("sources", "assets"):
-            (stage / name).symlink_to((parent / name).resolve(strict=True), target_is_directory=True)
-        shutil.copytree(parent / "data", stage / "data")
-        shutil.copytree(parent / "initial-sdk", stage / "initial-sdk")
-        for name in (
-            "contact.json",
-            "daily.json",
-            "floor_resets.json",
-            "floor-com.npz",
-            "floor-support.json",
-            "floor-support.npz",
-            "lying-training-panel.json",
-            "exercise-panel.json",
-            "stationary-clearances.json",
-            "trunk-geometry.json",
-        ):
-            shutil.copy2(parent / name, stage / name)
-        for name in ("initial.pt", "last.pt"):
-            shutil.copy2(parent / "teacher/initial.pt", stage / "teacher" / name)
+        copy_floor_teacher_inputs(parent, stage)
         (stage / "teacher/train.yaml").write_text(
             config.replace(old, "pm01.retained_ppo.FloorNeighborStartsCallback")
         )
