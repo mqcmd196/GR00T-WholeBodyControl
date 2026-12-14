@@ -1868,3 +1868,12 @@ The following simulation fits a shared joint correction to the frozen teacher on
 python -m pm01.roll_righting_feedback --work "$NEXT_ROLLOUT" --panel "$ROLL_PANEL" \
   --output "$OUT/roll-righting-feedback"
 ```
+
+In the stationary roll experiment, contact-conditioned feedback raised mean terminal pelvis height from 0.097 to 0.181 m. The body remained nearly horizontal and neither controller reached an upright, feet-only tick during the hold in any of the 16 scored starts. A416, the person excluded from fitting, had zero holds in two starts. [Stage measurements and fitted controller](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-roll-righting-feedback-555331)
+
+To evaluate a two-stage get-up in the SDK, use the knee SONIC checkpoint and its matching training report. The experiment first replays the successful knee commands from their own poses. For roll starts it learns two joint waypoints that move the simulated robot for 1.5 seconds before the knee command starts. The body, motor state and observation history continue through the switch. Results include the state at handoff, the hold after the knee command and the hold on the original roll clock.
+
+```bash
+python -m pm01.roll_to_knee --roll-panel "$ROLL_PANEL" --knee-panel "$KNEE_TRAIN_PANEL" \
+  --archive "$KNEE_TRAIN_SDK_REPORT" --checkpoint "$KNEE_SONIC" --output "$OUT/roll-to-knee-preparation"
+```
