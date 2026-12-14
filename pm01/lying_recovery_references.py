@@ -26,10 +26,11 @@ def converter():
 
 
 EXERCISE_SPLITS = {"floor-exercise-train": "train", "floor-exercise-validation": "validation"}
+ROLL_PROFILE = "floor-roll-train"
 
 
 def select(inventory, profile="lying"):
-    if profile != "lying" and profile not in EXERCISE_SPLITS:
+    if profile not in ("lying", ROLL_PROFILE) and profile not in EXERCISE_SPLITS:
         raise ValueError(f"Unknown recording profile {profile}")
     people = {}
     rows = []
@@ -41,7 +42,10 @@ def select(inventory, profile="lying"):
         if r["split"] not in ("train", "validation") or r["mirrored"] or not r["locally_available"]:
             continue
         take = r["take"].lower()
-        if profile in EXERCISE_SPLITS:
+        if profile == ROLL_PROFILE:
+            if r["split"] != "train" or not take.startswith(("side_roll_", "safety_roll_")):
+                continue
+        elif profile in EXERCISE_SPLITS:
             if r["split"] != EXERCISE_SPLITS[profile] or not take.startswith(("crawl_idle_to_idle_", "push_up_stop_", "burpee_")):
                 continue
         elif "stand_up_lying" not in take:
@@ -127,7 +131,7 @@ if __name__ == "__main__":
     for name in ("inventory", "bones", "output"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--workers", type=int, default=2)
-    p.add_argument("--profile", choices=("lying", *EXERCISE_SPLITS), default="lying")
+    p.add_argument("--profile", choices=("lying", ROLL_PROFILE, *EXERCISE_SPLITS), default="lying")
     groups = ("elbow", "hip_or_torso", "shoulder", "chest")
     p.add_argument("--supports", nargs="+", choices=groups, default=groups)
     a = p.parse_args()

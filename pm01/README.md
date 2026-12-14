@@ -1686,3 +1686,20 @@ python -m pm01.floor_tilt_probe --work "$COMPARISON" --panel "$PANEL" --output "
 python -m pm01.prepare_floor_tilt_teacher --parent "$PARENT" --parent-report "$STUDY/parent.json" \
   --comparison-report "$STUDY/comparison.json" --output "$NEW_WORK"
 ```
+
+The tilt-rate teacher produced positive credit on 2,135,253 of 4,322,399 eligible training frames. At 600, 1,200, 1,800 and 2,400 updates it achieved zero unassisted rises on both existing validation panels (108 and 72 conditions). On the ten training windows with previously measured slow rotation, the final teacher still moved at less than half the reference rate on 290/362 eligible SDK ticks at 0 ms and 303/366 at 40 ms. The common SONIC checkpoint remains unchanged.
+
+To prepare a data comparison, start from the matched SDK-trunk teacher. The commands below select original BONES side and safety rolls from training subjects, find a low contact followed by sustained standing, and test each stationary start with two controllers in SDK MuJoCo.
+
+```bash
+python -m pm01.lying_recovery_references --profile floor-roll-train --inventory "$INVENTORY" \
+    --bones "$BONES" --output "$STUDY/recordings"
+python -m pm01.floor_stand_handoff --plan "$STUDY/recordings/motions.json" --teacher "$PARENT/teacher/initial.pt" \
+    --sonic "$COMMON_SONIC" --split train --seeds 0 321791 --controllers teacher sonic --output "$STUDY/loads.json"
+python -m pm01.floor_roll_references --parent "$PARENT" --inventory "$INVENTORY" --panel "$STUDY/recordings/motions.json" \
+    --loads "$STUDY/loads.json" --sonic "$COMMON_SONIC" --output "$STUDY/qualified.json"
+python -m pm01.prepare_floor_roll_teacher --parent "$PARENT" --qualification "$STUDY/qualified.json" \
+    --loads "$STUDY/loads.json" --output "$NEW_TEACHER"
+```
+
+Eight recordings from four training subjects passed the 30-degree low-pelvis turn, geometry and paired contact checks. Both initial controllers had zero unassisted rises in the 96 conditions on these eight recordings. The new recordings receive 1/16 of all training draws, divided equally among their subjects. The original floor exercise group supplies this probability. The four existing evaluation panels, optimizer initialization, control rate and physical success criteria are preserved.
