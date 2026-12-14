@@ -1705,3 +1705,16 @@ python -m pm01.prepare_floor_roll_teacher --parent "$PARENT" --qualification "$S
 Eight recordings from four training subjects passed the 30-degree low-pelvis turn, geometry and paired contact checks. Both initial controllers had zero unassisted rises in the 96 conditions on these eight recordings. The new recordings receive 1/16 of all training draws, divided equally among their subjects. The original floor exercise group supplies this probability. The four existing evaluation panels, optimizer initialization, control rate and physical success criteria are preserved.
 
 Use `python -m pm01.floor_roll_velocity_probe --panel "$NEW_TEACHER/roll-panel.json" --stationary "$STATIONARY_REPORT" --teacher "$CHECKPOINT" --output "$STUDY/velocity.json"` to isolate the effect of entering these rolls with momentum. It replays each recorded stationary condition before restoring the reference base and joint velocities at the same pose. With SDK damping and 0/40 ms delay, mean tracking on 16 starts increased from 0.139 to 0.185 s for the initial teacher and from 0.145 to 0.241 s at 2,400 updates of the comparison teacher. Both controllers had zero rises under both starting conditions.
+
+The roll-augmented teacher drew all eight new recordings and accumulated 1,071,967 control frames on them. At 600, 1,200, 1,800 and 2,400 updates it had zero rises on the new 96 training conditions and on the existing validation panels (108 BONES and 72 LAFAN conditions). At the last checkpoint it held standing for two seconds on 23/684 original training starts and 49/600 floor-exercise starts. The matched control held on 27/684 and 92/600. This teacher did not qualify for SONIC distillation.
+
+To check how the simulator and joint drive respond to the same commands, capture the SDK's actual delayed angle targets and replay them with both the implicit PhysX drive and explicit torque PD. The policy interval is 20 ms in every case. The diagnostic includes only training clips, measures the first 200 ms of motion, and records the original first failure even if it occurs earlier. Use the same PM01 assets as the checkpoint when running the PhysX stages.
+
+```bash
+python -m pm01.floor_drive_trace --work "$ROLL_TEACHER" --original-panel "$ORIGINAL_PANEL" --output "$STUDY/sdk-trace.json"
+for dt in 0.005 0.002; do
+  python -m pm01.floor_drive_replay --trace "$STUDY/sdk-trace.json" --dt "$dt" --output "$STUDY/physx-$dt.json"
+done
+python -m pm01.floor_drive_comparison --trace "$STUDY/sdk-trace.json" \
+  --replays "$STUDY/physx-0.005.json" "$STUDY/physx-0.002.json" --output "$STUDY/comparison.json"
+```
