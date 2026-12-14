@@ -1720,3 +1720,27 @@ python -m pm01.floor_drive_comparison --trace "$STUDY/sdk-trace.json" \
 ```
 
 For the SDK-only control, run `python -m pm01.floor_sdk_drive_replay --trace "$STUDY/sdk-trace.json" --output "$STUDY/sdk-step.json"`. With the original 2 ms physics interval this reproduced all 34 recorded trajectories. None of the 24 joint torque demands reached its actuator limit during those first 200 ms. Changing the SDK integration and explicit PD update interval to 5 ms gave median base orientation differences at 200 ms of 0.35° for the new rolls, 0.19° for other failed starts and 0.15° for successful starts.
+
+#### Physical transitions into a floor rise
+
+In the paired SDK/PhysX replay, the eight roll recordings had a median pelvis orientation difference of 1.32° at 100 ms and 4.17° at 200 ms with the original implicit 5 ms drive. At 200 ms the medians were 4.18° for explicit 5 ms, 4.23° for implicit 2 ms, and 4.19° for explicit 2 ms. None of the three changes met the source-level improvement criterion at both command delays. These are open-loop plant measurements. [Measured drive comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-floor-drives-552519)
+
+The explicit get-up experiment preserves the actual stationary start and runs the frozen direct teacher in the official SDK. On 61 training recordings the abrupt donor command held standing for two seconds under upper-body starting load in all four seed/delay combinations on 19 recordings. A one-second interpolated approach gained three recordings and lost thirteen, leaving nine. A 30-tick physical preview could choose a different command on fourteen individual trials. It increased loaded holds from 62 to 63 at 0 ms and from 47 to 50 at 40 ms. The same nineteen recordings still passed all four conditions. [Continuous approach](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-physical-floor-approach-20261214) · [Physical preview](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-sdk-floor-preview-20261214)
+
+The two commands together supplied 22 distinct, physically successful training trajectories from 11 recipient people. All 22 initially failed the 1 mm training-geometry check after conversion. The right distal elbow and right hip overlapped on 21 trajectories. A sequence-wide projection adjusts the ten arm joints under joint, speed and self-contact constraints using OSQP. All 22 corrected references passed geometry. On the frozen teacher with two fresh seeds and both delays, five references from one person reproduced loaded rises and the full two-second hold within the starting-pose tolerances. The training-data gate requires two people. [Captured trajectories](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-sdk-rise-recordings-20261214) · [Arm correction and replay](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-sdk-floor-arm-clearance-20261214)
+
+From the measured training pair study above, set `PARENT` to the corresponding direct-teacher workspace, `PAIRS` to its `floor_pose_transfer` trials JSON, and `OUT` to a fresh directory.
+
+```bash
+mkdir -p "$OUT"
+python -m pm01.floor_approach_command --work "$PARENT" --study "$PAIRS" --output "$OUT/approach.json"
+python -m pm01.floor_donor_preview --work "$PARENT" --study "$PAIRS" --output "$OUT/preview.json"
+python -m pm01.floor_physical_references --work "$PARENT" --study "$PAIRS" --approach "$OUT/approach.json" --output "$OUT/captured"
+python -m pm01.floor_physical_references --work "$PARENT" --study "$PAIRS" --approach "$OUT/approach.json" \
+    --repair-control "$OUT/captured/audit.json" --output "$OUT/repaired"
+python -m pm01.floor_achieved_teacher --work "$PARENT" --capture "$OUT/repaired/audit.json" --output "$OUT/teacher-heads"
+```
+
+The last command compares the joint commands elicited by the donor and achieved references on identical simulated states. Each fit updates the direct teacher's final affine layer using trajectories from other people. The evaluation excludes the scored person from both donor and recipient roles in the fit. Its scope is adaptation on the floor training corpus. General SONIC and held-out motion validation have separate evaluations.
+
+Across the 22 training recordings, the paired experiment collected 6,474 action labels. In the 11 person-excluded fits, loaded two-second holds increased from 12/44 to 30/44 at 0 ms and from 12/44 to 19/44 at 40 ms. Five recordings from four people newly passed all four conditions. Three previously passing recordings lost that status, each first exceeding the pelvis orientation limit in at least one trial. The retention criterion therefore ruled out promotion. [Action pairs, fold weights and closed-loop results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-floor-achieved-command-teacher-20261214)
