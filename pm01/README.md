@@ -2018,3 +2018,39 @@ python -m pm01.sdk_getup_fallback \
 ```
 
 The 64 previous starts informed the design. Their saved forecasts and physical outcomes appear under `history`. The `fresh` comparison uses eight new perturbations of each of the same 14 training motions. It locks all 112 decisions before executing any chosen controller. Identical controller choices share a single physical trajectory per start. Passing permits a separate check on other people. The exact-state planner benefits from knowing the simulated dynamics and makes no latency guarantee.
+
+The [primary-first comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-sdk-getup-primary-fallback-559291)
+held a loaded rise for two seconds on 45/64 roll starts, up from 27/64 with the primary
+alone. Strict knee holds rose from 36/48 to 43/48. All 112 starts came from training
+recordings. No roll followed the original motion through the hold. Rounding joint
+angles to 0.001 rad changed 46 choices and reduced loaded roll holds to 28/64.
+The nominal decision took a median 185 ms, up to 2.6 seconds. These measurements
+apply to a dedicated, zero-delay SDK command with an exact state snapshot.
+
+### Check explicit recovery on different people
+
+Use the public BONES-SEED v004 metadata, the matching G1 extraction and the same
+four frozen SDK teachers as above. Set `PM01_WORK` to the prepared PM01 asset
+directory. The catalog generator keeps mirrors and all recordings of one person
+in the same split. The inventory reads only eligible validation motions. It excludes
+the six people from previous floor evaluations and uses source pelvis height to
+find potential rises, regardless of motion name.
+
+```bash
+python -m pm01.bones_catalog --metadata "$METADATA/seed_metadata_v004.csv" \
+  --bones "$BONES" --output "$OUT/catalog.json"
+python -m pm01.sdk_getup_geometry --catalog "$OUT/catalog.json" \
+  --bones "$BONES" --scan "$OUT/height-scan.json"
+python -m pm01.sdk_getup_geometry --catalog "$OUT/catalog.json" \
+  --bones "$BONES" --scan "$OUT/height-scan.json" --output "$OUT/geometry"
+python -m pm01.sdk_getup_validation \
+  --teachers "$BILATERAL_RUN" "$LOADED_STARTS_RUN" "$DURATION_RUN" "$CONTACT_VELOCITY_RUN" \
+  --parent "$FALLBACK_RUN" --catalog "$OUT/catalog.json" \
+  --panel "$OUT/geometry/motions.json" --work "$OUT/validation"
+```
+
+The geometry stage retains at most one window per source recording. The SDK then
+measures actual support, rise and two seconds of standing for two perturbations per
+window. Inspect `validation/audit.json` for upper-body and knee groups, losses against
+the primary and original-timeline tracking. A seated rise cannot establish recovery
+from every prone or supine pose. This validation requires the trained dedicated teachers.

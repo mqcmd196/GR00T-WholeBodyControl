@@ -58,7 +58,7 @@ def select(inventory, profile="lying"):
     return rows
 
 
-def convert_one(task):
+def convert_one(task, *, group_for_body=contact_group):
     row, source_root, stage, output, supports = task
     retarget = converter()
     audit = retarget.audit
@@ -74,7 +74,7 @@ def convert_one(task):
         return row["key"], report, panel
     ids = {group: [] for group in supports}
     for i, body in enumerate(audit.model.geom_bodyid):
-        group = contact_group(audit.model.body(body).name)
+        group = group_for_body(audit.model.body(body).name)
         if body and audit.model.geom_contype[i] and group in ids:
             ids[group].append(i)
     if not all(ids.values()):
