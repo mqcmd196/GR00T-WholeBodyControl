@@ -1990,3 +1990,16 @@ python -m pm01.sdk_getup_routing \
 ```
 
 The planner uses four seconds of forward dynamics per controller. It ranks the final uninterrupted interval of stable foot support with limited horizontal displacement. It commits to one feedback controller before scoring and never supplies the original reference clock to the planner. The nominal forecast has access to the simulator state and dynamics. A second forecast rounds the measured joint angles to 0.001 radian and leaves the physical starting state untouched. Compare both branches in `audit.json`, check planning time in `routes.json`, and inspect the individual controls in `cases.json`. These measurements concern a simulator with a known model. They do not establish real-time control, performance on new people or the capabilities of the common SONIC policy.
+
+The [four-controller SDK comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-sdk-getup-model-routing-559291) improved the knee hold from 11/12 to 12/12 but reduced loaded roll holds from 11/16 to 9/16. Three of the five previously successful roll starts that regressed still held for two seconds but lacked qualifying upper-body loading at the peak early contact. One lost the initial non-foot support and another fell out of the stable stance. Rounding joint angles to 0.001 radian changed the selected controller in 9 of the 28 known starts and reduced loaded holds to 5/16. Choosing among all four controllers took a median of 705 ms.
+
+To test a fallback, keep the bilateral teacher whenever it forecasts a stable finish for the last 25 ticks. Only forecast the three alternatives when that check fails. The comparison runner also measures the original four-controller rule after committing the fallback choice.
+
+```bash
+python -m pm01.sdk_getup_fallback \
+  --teachers "$BILATERAL_RUN" "$LOADED_STARTS_RUN" "$DURATION_RUN" "$CONTACT_VELOCITY_RUN" \
+  --assignment "$PREPARATION/plan.json" --roll-panel "$ROLL_PANEL" --knee-panel "$KNEE_PANEL" \
+  --parent "$ROUTING_RUN" --work "$FALLBACK_RUN"
+```
+
+The 64 previous starts informed the design. Their saved forecasts and physical outcomes appear under `history`. The `fresh` comparison uses eight new perturbations of each of the same 14 training motions. It locks all 112 decisions before executing any chosen controller. Identical controller choices share a single physical trajectory per start. Passing permits a separate check on other people. The exact-state planner benefits from knowing the simulated dynamics and makes no latency guarantee.
