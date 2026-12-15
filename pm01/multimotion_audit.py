@@ -5,6 +5,7 @@ Convex hull vertices give the exact same mesh extrema as the original vertices.
 """
 
 from collections import defaultdict
+from pathlib import Path
 import xml.etree.ElementTree as ET
 import numpy as np
 import mujoco
@@ -13,9 +14,20 @@ from scipy.spatial.transform import Rotation, Slerp
 from pm01.paths import ASSETS
 
 
+def read_pm01_mjcf(path):
+    """Keep generated mesh paths relative to the MJCF when loading an edited XML string."""
+    path = Path(path)
+    xml = ET.parse(path)
+    for mesh in xml.findall("./asset/mesh[@file]"):
+        name = Path(mesh.attrib["file"])
+        if not name.is_absolute():
+            mesh.set("file", str((path.parent / name).resolve()))
+    return xml
+
+
 class MotionAudit:
     def __init__(self, assets=ASSETS):
-        xml = ET.parse(assets / "pm01_edu.xml")
+        xml = read_pm01_mjcf(assets / "pm01_edu.xml")
         ET.SubElement(
             xml.getroot().find("worldbody"),
             "geom",

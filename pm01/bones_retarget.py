@@ -12,7 +12,7 @@ import numpy as np
 import mujoco
 import mink
 from scipy.spatial.transform import Rotation, Slerp
-from pm01.multimotion_audit import MotionAudit
+from pm01.multimotion_audit import MotionAudit, read_pm01_mjcf
 from pm01.retarget_limits import RecoveringCollisionLimit
 from pm01.transfer_projection import joint_projection
 
@@ -116,7 +116,7 @@ class Retargeter:
     def __init__(self):
         self.g = mujoco.MjModel.from_xml_path(str(G1_XML))
         self.gd = mujoco.MjData(self.g)
-        xml = ET.parse(PM_XML)
+        xml = read_pm01_mjcf(PM_XML)
         ET.SubElement(
             xml.getroot().find("worldbody"),
             "geom",

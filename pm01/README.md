@@ -17,6 +17,89 @@ This trains a new student without previous PM01 jobs. Repeat the command with th
 
 `--features all` covers the recipe's input modes. Speed calibration depends on the velocity teacher passing its checks. The optional `--pico-preview` step trains the 60 ms PICO-format predictor and compares it with extrapolation on the selected student. The [explicit SDK get-up command](#run-the-dedicated-sdk-get-up-command), the knee controller and jump landing tests have separate procedures. Completing the recipe does not establish that the new student matches the [research controller's results](#simulation-results-on-the-trained-research-controller).
 
+## Replaying the frozen research controllers
+
+The December 15 SIM bundle is for replaying the existing models together. Use the
+training command above to produce a new student. The two paths have different
+inputs and independently measured results.
+
+If you already have the integrated bundle, set `PM01_WORK` to its directory,
+unset any SDK override and run the local check. It needs the Python simulation
+environment and this checkout. It does not need Slurm, an earlier training tree,
+W&B access or the original recordings.
+
+```bash
+unset PM01_SDK PM01_DESCRIPTION
+export PM01_WORK=/scratch/pm01-sim-integrated
+python -m pm01.sim_suite check --work "$PM01_WORK" --output /scratch/pm01-check
+```
+
+To assemble the same bundle from saved artifacts, supply the command bundle
+with arm feedback, input adapters, direction and jump references, the knee
+student, the [four frozen get-up actors](#run-the-dedicated-sdk-get-up-command)
+and the local PICO predictor. Use fresh output paths. Add `--sdk "$SDK"` if
+the command bundle has no `sources/sdk`. The optional `--check-output` runs
+the same check immediately after installation.
+
+```bash
+python -m pm01.sim_suite pack --base "$COMMAND_BUNDLE" \
+  --knee "$KNEE_COMMAND/knee-rise.pt" --getup "$RECOVERY/getup.pt" \
+  --pico "$PICO_MODEL/forecast.npz" --output "$PM01_WORK" \
+  --check-output /scratch/pm01-install-check
+```
+
+The installer copies the allowlisted files into a temporary directory, rewrites
+the two robot models to use local meshes, verifies the [artifact hashes](config/sim-suite.json)
+and [SDK files](config/sdk-blobs.json), then renames the directory. Weights and data
+are supplied locally and are excluded from Git. You can move the installed tree
+and run `python -m pm01.sim_suite verify --work "$PM01_WORK"` to recheck it.
+Keep logs, recordings and check output outside this tree. A different reference,
+actor, SDK file, extra file, symlink or edited manifest fails verification.
+
+The SDK check compares the loaded SONIC with its TorchScript export, loads each
+specialist and adapter, exercises the predictor and runs the first seeded course
+in [running heading validation](config/running_heading_validation.json). The
+route uses one continuously simulated robot at 0 ms with SDK damping. It starts
+at rest, accelerates, changes heading, sidesteps and stops. Inspect `check.json`
+and the per-segment velocities in the adjacent JSON. The check exits nonzero
+if any route segment fails. This is a regression check on a known course.
+
+After moving the bundle to a different directory, the robot completed all five
+segments over 1,365 control steps. Over the last two seconds of each segment,
+the two runs averaged 2.13 and 2.14 m/s along the commanded headings. The
+sidestep averaged 0.26 m/s to the right and the stop averaged below 0.001 m/s.
+Mean heading error in the second run was −16°. These are results on one seed. On separate
+recorded starts, eight stationary get-up decisions and six knee-to-walk results
+reproduced the original scores, including failures. Only one of those six knee
+trials continued into a successful walk.
+
+The relocated inputs reproduced all 24 measured joint positions and the base
+position on 180 PICO-format frames, 120 three-point frames and 150 five-point
+frames. The five-point input included 69 frames with one ankle missing and 22
+with neither ankle present. These were short offline streams with 60 ms of
+lookahead. The PICO example used a training recording converted to local joints
+and root rotations. An axis-angle packet alone cannot drive the local forecast.
+This check measures reproducibility on those streams. Use the person-level
+validation results below to judge tracking quality.
+
+| Purpose | Paths under `PM01_WORK` | Scope |
+| --- | --- | --- |
+| Ordinary SONIC | `controller/last.pt`, `references/` | Robot reference, walking, running and command transitions |
+| SMPL and VR | `modes/smpl.pt`, `modes/vr.pt`, `modes/headset.pt` | Require compatible input packets |
+| Buffered trackers | `modes/three-point-60ms.pt`, `modes/five-point-60ms.pt` | Use `--allow-ankle-disconnect` with the five-point mode for compact packets |
+| PICO-format input | `modes/pico-60ms/predictor/forecast.npz` | Optional 60 ms forecast with `--pico-adaptive`. The longer measured buffer remains the default |
+| Explicit knee rise | `recovery/knee-rise.pt` with `controller/last.pt` | Use the knee policy for the rise and the ordinary controller for standing |
+| Explicit stationary get-up | `recovery/getup.pt` | Four separate SDK actors, exact state, paused selection and zero command delay |
+
+Use the [knee-rise example](#an-explicit-knee-rise-command-in-sdk-simulation)
+with `--policy "$PM01_WORK/controller/last.pt"` and
+`--rise-policy "$PM01_WORK/recovery/knee-rise.pt"`. For stationary recovery,
+use `--bundle "$PM01_WORK/recovery/getup.pt"` with the get-up example. Scored
+replays need a separately supplied motion panel or library. These actions require
+explicit commands. Loading the bundle leaves the ordinary policy unchanged.
+The optional G1 planner still requires its own ONNX file. Forecast, jump and
+recovery performance require their own physical evaluations.
+
 ## Running and three-tracker imitation in the serial simulator
 
 The validated motion bundle adds a running reference and a buffered three-point estimator to the daily SONIC controller. Set `PM01_WORK` to a prepared daily bundle containing `controller/last.pt`, the SDK and model assets. Download the reference, its course calibration, and the tracker estimator into that directory or use the files produced by the full training recipe.
