@@ -209,6 +209,17 @@ def run(args):
             *tracking,
         ],
     )
+    extra = {}
+    if args.pico_preview:
+        subprocess.run(
+            [
+                sys.executable, "-m", "pm01.pico_recipe",
+                "--pairs", str(pairs), "--smpl-dir", str(args.smpl_dir),
+                "--bones", str(args.bones), "--workers", str(args.workers), *tracking,
+            ],
+            check=True,
+        )
+        extra["pico_60ms"] = digest(root / "pico-60ms/complete.json")
     write(
         root / "complete.json",
         dict(
@@ -219,5 +230,6 @@ def run(args):
             planner_walk=digest(root / "walk.json"),
             planner_run=digest(root / "run.json"),
             walking_hand=digest(root / "walking_hand.json"),
+            **extra,
         ),
     )

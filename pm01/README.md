@@ -10,12 +10,12 @@ Follow [Environment and data](#environment-and-data) first. Install the MNN runt
 python -m pm01 --profile full --work /scratch/pm01-full \
   --bones /datasets/bones --lafan /datasets/lafan1.zip \
   --features all --smpl-dir data/smpl_filtered \
-  --speed-teacher --arm-height-output /scratch/pm01-sim
+  --pico-preview --speed-teacher --arm-height-output /scratch/pm01-sim
 ```
 
 This trains a new student without previous PM01 jobs. Repeat the command with the same paths to resume from saved stages. See [Train and evaluate](#train-and-evaluate) for the small smoke run and how to inspect the validation scores, export and stage receipts.
 
-`--features all` covers the recipe's input modes. Speed calibration depends on the velocity teacher passing its checks. The short-lookahead PICO experiments, explicit knee and floor recovery controllers, and jump landing tests have separate procedures. Completing the recipe does not establish that the new student matches the [research controller's results](#simulation-results-on-the-trained-research-controller).
+`--features all` covers the recipe's input modes. Speed calibration depends on the velocity teacher passing its checks. The optional `--pico-preview` step trains the 60 ms PICO-format predictor and compares it with extrapolation on the selected student. Explicit knee and floor recovery controllers and jump landing tests have separate procedures. Completing the recipe does not establish that the new student matches the [research controller's results](#simulation-results-on-the-trained-research-controller).
 
 ## Running and three-tracker imitation in the serial simulator
 
@@ -1014,6 +1014,15 @@ fixed, two additional 16-start validation groups at 40 ms SDK damping changed fr
 0/16 and 1/16 to 1/16 and 1/16. Both modes still miss most perturbed jumps.
 
 ### Short-buffer PICO full-body replay
+
+Add `--pico-preview` to `python -m pm01 --features all` to fit the predictor from
+the recipe’s own paired training set. The SDK compares adaptive prediction with
+extrapolation on the same paired validation recordings under both damping settings
+and 0/20/40 ms command delays. This uses simulated PICO-format packets.
+The procedure leaves the selected controller unchanged. Inspect
+`modes/pico-60ms/complete.json` for gains, losses, missing recordings and W&B.
+Use `modes/pico-60ms/predictor/forecast.npz` with `--pico-adaptive` for the measured mode.
+The standalone procedure below also accepts an expanded set of pairs.
 
 For a local PICO-format recording containing SMPL-24 joint positions and root quaternions,
 the optional learned predictor uses the previous measurements to fill the six missing

@@ -221,6 +221,10 @@ def main():
     )
     p.add_argument("--features", choices=("robot", "all"), default="robot")
     p.add_argument(
+        "--pico-preview", action="store_true",
+        help="Also fit and compare the 60 ms PICO-format predictor on the selected SONIC student",
+    )
+    p.add_argument(
         "--speed-teacher",
         action="store_true",
         help="Also build and score a velocity teacher from the released EngineAI walking policy",
@@ -240,6 +244,8 @@ def main():
     for stage in STAGES[1:4]:
         p.add_argument("--" + stage + "-updates", type=int)
     a = p.parse_args()
+    if a.pico_preview and a.features != "all":
+        p.error("--pico-preview requires --features all")
     if a.features == "all" and a.smpl_dir is None:
         p.error("--features all needs --smpl-dir pointing to the released paired BONES SMPL data")
     a.work = a.work.resolve()
