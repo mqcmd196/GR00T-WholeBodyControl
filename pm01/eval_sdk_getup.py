@@ -49,7 +49,7 @@ class StandCommand(StandHandoff):
         return torch.from_numpy(action)
 
 
-def evaluate(s, cfg, net, ref, seed, boundary):
+def evaluate(s, cfg, net, ref, seed, boundary, *, controller=None):
     n = len(ref["future"])
     limit = max(boundary, n) + HOLD_TICKS
     extended = final_pose_hold(ref)
@@ -59,7 +59,9 @@ def evaluate(s, cfg, net, ref, seed, boundary):
     s.reset_ref = ref
     s.command = extended
     s.clock = np.arange(len(extended["future"]))
-    actor = StandCommand(net, boundary, n)
+    actor = StandCommand(net, boundary, n) if controller is None else controller
+    if (actor.end, actor.native.end) != (boundary, n):
+        raise ValueError("Controller and scoring boundaries differ")
     out = simulate(s, cfg, actor, extended, 0, steps=limit, observe_after_failure=True)
     task = hold_metrics(s, actor, True)
     native = hold_metrics(s, actor.native, True)
