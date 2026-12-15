@@ -15,7 +15,7 @@ python -m pm01 --profile full --work /scratch/pm01-full \
 
 This trains a new student without previous PM01 jobs. Repeat the command with the same paths to resume from saved stages. See [Train and evaluate](#train-and-evaluate) for the small smoke run and how to inspect the validation scores, export and stage receipts.
 
-`--features all` covers the recipe's input modes. Speed calibration depends on the velocity teacher passing its checks. The optional `--pico-preview` step trains the 60 ms PICO-format predictor and compares it with extrapolation on the selected student. Explicit knee and floor recovery controllers and jump landing tests have separate procedures. Completing the recipe does not establish that the new student matches the [research controller's results](#simulation-results-on-the-trained-research-controller).
+`--features all` covers the recipe's input modes. Speed calibration depends on the velocity teacher passing its checks. The optional `--pico-preview` step trains the 60 ms PICO-format predictor and compares it with extrapolation on the selected student. The [explicit SDK get-up command](#run-the-dedicated-sdk-get-up-command), the knee controller and jump landing tests have separate procedures. Completing the recipe does not establish that the new student matches the [research controller's results](#simulation-results-on-the-trained-research-controller).
 
 ## Running and three-tracker imitation in the serial simulator
 
@@ -2067,3 +2067,86 @@ measures actual support, rise and two seconds of standing for two perturbations 
 window. Inspect `validation/audit.json` for upper-body and knee groups, losses against
 the primary and original-timeline tracking. A seated rise cannot establish recovery
 from every prone or supine pose. This validation requires the trained dedicated teachers.
+
+### Run the dedicated SDK get-up command
+
+Use this mode for a low, stationary start in the official serial simulator with
+zero command delay. It selects a controller once at the start. It leaves the
+normal SONIC controller and the explicit knee controller unchanged.
+
+In a [validation on different people](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-sdk-getup-fallback-geometry-recovery-559291),
+76 recordings from 13 people each supplied two starts. We selected the windows
+by geometry before any rollout. Actual early support can differ from geometry.
+
+| Measure | Main actor alone | Main actor with backups |
+| --- | ---: | ---: |
+| Upper-body group, measured load and two seconds standing | 36/94 | 54/94 |
+| Same group, two seconds standing regardless of initial upper-body load | 42/94 | 65/94 |
+| Knee group, two seconds standing | 23/58 | 33/58 |
+| Followed the original reference through the hold | 0/152 | 0/152 |
+
+The planner retained every previous success on the two primary measures.
+Five people had an upper-body recording with both starts successful. Of the
+47 upper-body recordings, 43 were named seated motions. They account for
+52 of the 54 successful starts with measured load. General recovery from
+lying down remains unverified. The median choice took 208 ms and the slowest
+took 1.53 s. Run the forecast with the simulated clock paused. Do not use
+this timing for real-time control.
+
+With access to the project's [inference bundle](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-sdk-getup-command-20261215),
+download just the four actors. Leave `PM01_WORK` set to the prepared SDK work
+directory. There is no need for the original training directories at inference.
+
+```bash
+python - <<'PY'
+import hashlib
+from pathlib import Path
+import wandb
+
+run = wandb.Api().run("obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/pm01-sdk-getup-command-20261215")
+with run.file("getup.pt").download(root="recovery", replace=False) as f:
+    assert hashlib.sha256(Path(f.name).read_bytes()).hexdigest() == "eab4a862a26fd8b80a6585c8bbd726bf4277d7499d9f23884beb1bbe75dec253"
+PY
+```
+
+To package a newly validated set of teachers from the procedure above, use
+the following command with a fresh output path. It checks the gate, the order
+of the teachers and the saved decisions.
+
+```bash
+python -m pm01.getup pack --validation "$OUT/validation" \
+  --teachers "$BILATERAL_RUN" "$LOADED_STARTS_RUN" "$DURATION_RUN" "$CONTACT_VELOCITY_RUN" \
+  --output recovery/getup.pt
+```
+
+For a replay with scoring, choose a key in the geometry panel. This example
+reproduces a failed hold. It exercises a backup actor and records the full
+attempt even after the first tracking failure.
+
+```bash
+python -m pm01.getup run --bundle recovery/getup.pt --panel "$OUT/geometry/motions.json" \
+  --key elbow_sit_cross_legged_stop_001__A100_60 --seed 7531001 --output "$OUT/example"
+```
+
+`result.json` gives the actor choice, contact measurements, both standing
+criteria and the separate original-timeline result. `trajectory.npz` contains
+the pre-action SDK `qpos` and normalized 24-joint `actions` at 50 Hz. Replaying
+the packed actors reproduced the decisions and physical scores on all 152
+starts over 39,604 control frames. These are the same validation starts.
+
+For use inside a simulator, create the command on the existing stationary
+`mujoco.MjData` for the robot returned by `pm01.prepare_sdk_getup.robot`.
+Only the scorer needs a motion reference. Preserve the same state object and
+pass the action to the same plant exactly once per 20 ms tick.
+
+```python
+from collections import deque
+from pm01.getup import GetupCommand, load
+from pm01.plant import advance
+
+actors = load("recovery/getup.pt")
+command = GetupCommand(sdk, data, actors)
+fifo = deque()
+for _ in range(277):
+    advance(sdk, data, command.step(), fifo)
+```
