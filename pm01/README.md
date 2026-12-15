@@ -1973,3 +1973,20 @@ python -m pm01.sdk_getup_feedback \
 The repeated three-teacher preview retained the loaded two-second hold on both A416 starts in the official SDK. Across all starts it held 9 of 16 rolls and 9 of 12 knees. Four previously successful rolls were lost. The median planning call took 0.92 seconds. [Paired SDK results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-sdk-getup-feedback-558883)
 
 To train a single get-up teacher with both regional loads and measured horizontal speed, add `--contact-velocity` to the bilateral contact training command. The SDK projects horizontal root velocity onto the three pelvis axes. The same projection is used on demonstrations, PPO rollouts and serial evaluation. Resuming from an 85-input bilateral teacher initializes the three new actor and critic columns and their Adam moments to zero. This option uses the existing posture reward.
+
+### Choosing a recovery controller in the SDK
+
+The direct get-up teachers execute a dedicated command at zero delay. Success requires a physical rise and a two-second foot-supported hold. A roll must also show at least 10% of body weight on a qualifying region at the start. The evaluator separately checks tracking through the original motion timeline.
+
+The [single-teacher imitation experiment](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-sdk-getup-success-imitation-559291) collected 126 successful demonstrations and another 126 trajectories under the partially trained actor. Both sets contained 27,811 control frames. On the 36 training perturbations, the original bilateral teacher held 4/12 rolls and 19/24 knees. After 600 updates the counts were 4/12 and 6/24, so the initial weights were retained. On the previously measured starts, the original and final actors held 11/16 and 5/16 rolls respectively. Neither actor tracked any of the 16 original roll timelines through the hold.
+
+Use the four frozen run directories in the order below and the completed imitation run as the source of the comparison records. The assignment file is the training preparation plan containing the designated knee reference for each roll. Each output directory must be new.
+
+```bash
+python -m pm01.sdk_getup_routing \
+  --teachers "$BILATERAL_RUN" "$LOADED_STARTS_RUN" "$DURATION_RUN" "$CONTACT_VELOCITY_RUN" \
+  --assignment "$PREPARATION/plan.json" --roll-panel "$ROLL_PANEL" --knee-panel "$KNEE_PANEL" \
+  --parent "$IMITATION_RUN" --work "$ROUTING_RUN"
+```
+
+The planner uses four seconds of forward dynamics per controller. It ranks the final uninterrupted interval of stable foot support with limited horizontal displacement. It commits to one feedback controller before scoring and never supplies the original reference clock to the planner. The nominal forecast has access to the simulator state and dynamics. A second forecast rounds the measured joint angles to 0.001 radian and leaves the physical starting state untouched. Compare both branches in `audit.json`, check planning time in `routes.json`, and inspect the individual controls in `cases.json`. These measurements concern a simulator with a known model. They do not establish real-time control, performance on new people or the capabilities of the common SONIC policy.
