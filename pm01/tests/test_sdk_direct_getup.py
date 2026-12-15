@@ -125,3 +125,26 @@ def test_measured_contact_inputs_are_signed_and_exclude_scores_and_speed():
     assert y.shape == (3, 85)
     torch.testing.assert_close(y[:, :80], x[:, :80])
     torch.testing.assert_close(y[:, 80:], x[:, 90:].clamp(-2, 2))
+
+
+def test_training_collision_choice_changes_only_the_native_ccd_bit():
+    import mujoco
+
+    from pm01.train_sdk_getup import configure_training_collision
+
+    model = mujoco.MjModel.from_xml_string("<mujoco><option><flag gravity='disable'/></option></mujoco>")
+    original = int(model.opt.disableflags)
+    configure_training_collision(model, "sdk")
+    assert model.opt.disableflags == original
+    configure_training_collision(model, "libccd")
+    assert model.opt.disableflags == (original | int(mujoco.mjtDisableBit.mjDSBL_NATIVECCD))
+
+
+def test_checkpoint_grid_can_continue_an_interrupted_series():
+    from pm01.train_sdk_getup import checkpoint_schedule
+
+    assert checkpoint_schedule(802, None) == [0, 400, 800, 802]
+    local = list(range(170, 2571, 400))
+    assert [i + 630 for i in checkpoint_schedule(2570, local)] == [630, *range(800, 3201, 400)]
+    with pytest.raises(ValueError):
+        checkpoint_schedule(10, [11])

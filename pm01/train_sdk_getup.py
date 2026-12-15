@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import time
 
+import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation
 import torch
@@ -112,6 +113,20 @@ def restore(checkpoint, net, opt, dataset):
     return ck.get("cumulative_updates", ck["updates"])
 
 
+def configure_training_collision(model, implementation):
+    if implementation == "libccd":
+        model.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_NATIVECCD)
+    elif implementation != "sdk":
+        raise ValueError(f"Unknown training collision implementation: {implementation}")
+
+
+def checkpoint_schedule(updates, requested):
+    milestones = range(400, updates + 1, 400) if requested is None else requested
+    if any(step < 1 or step > updates for step in milestones):
+        raise ValueError("Checkpoint outside the training interval")
+    return sorted({0, updates, *milestones})
+
+
 def train(
     work,
     updates,
@@ -126,6 +141,8 @@ def train(
     floor_starts=None,
     contact_demos=None,
     diagnostic_updates=(),
+    training_collision="sdk",
+    checkpoint_updates=None,
 ):
     diagnostic_updates = set(diagnostic_updates)
     if any(t < 1 or t > updates for t in diagnostic_updates):
@@ -136,6 +153,7 @@ def train(
         raise ValueError("Expected positive resources and at least eight samples")
     if (resume_checkpoint is None) != (bc_steps > 0) or (braking and resume_checkpoint is None):
         raise ValueError("Use imitation for an initial run, or --bc-steps 0 with a trained checkpoint")
+    cp = checkpoint_schedule(updates, checkpoint_updates)
     if (work / "train-started.json").exists():
         raise FileExistsError("Training run already started")
     spec = read(work / "dataset.json")
@@ -147,6 +165,7 @@ def train(
     torch.manual_seed(7569501)
     torch.set_num_threads(1)
     sdk = robot(settings())
+    configure_training_collision(sdk.m, training_collision)
     if source["names"].tolist() != sdk.names:
         raise ValueError("Joint order mismatch")
     extra_starts = FloorStarts(floor_starts, spec["dataset"], sdk, envs) if floor_starts else None
@@ -196,6 +215,7 @@ def train(
                 dataset=spec["dataset"],
                 braking=braking,
                 contact_demonstrations=contact_hash,
+                training_collision=training_collision,
                 floor_starts=start_bank,
                 parent=digest(resume_checkpoint) if resume_checkpoint else None,
             ),
@@ -216,6 +236,9 @@ def train(
             dataset=spec["dataset"],
             parent=digest(resume_checkpoint) if resume_checkpoint else None,
             actor_inputs=samples.shape[1],
+            training_collision=training_collision,
+            physics_disableflags=int(sdk.m.opt.disableflags),
+            checkpoint_updates=cp,
             contact_demonstrations=contact_hash,
             floor_starts=start_bank,
         ),
@@ -264,7 +287,6 @@ def train(
         starts.reset(batch, range(envs), groups, resume_checkpoint is not None)
         # Stagger the first time limit without skipping any physics from reset.
         horizon = rng.integers(140, 281, envs)
-        cp = sorted(set([0, updates, *range(400, updates + 1, 400)]))
         state = torch.as_tensor(batch.step(), device=device)
         loaded_frames = np.zeros(5, dtype=np.int64)
         for update in range(1, updates + 1):
@@ -423,5 +445,17 @@ if __name__ == "__main__":
         type=int,
         default=(),
         help="Save additional model, Adam and progress snapshots for failure diagnosis",
+    )
+    p.add_argument(
+        "--training-collision",
+        choices=("sdk", "libccd"),
+        default="sdk",
+        help="Convex collision implementation for PPO rollouts",
+    )
+    p.add_argument(
+        "--checkpoint-updates",
+        type=int,
+        nargs="+",
+        help="Probe at these local updates plus start and finish; defaults to every 400",
     )
     train(**vars(p.parse_args()))
