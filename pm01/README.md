@@ -17,6 +17,43 @@ This trains a new student without previous PM01 jobs. Repeat the command with th
 
 `--features all` covers the recipe's input modes. Speed calibration depends on the velocity teacher passing its checks. The optional `--pico-preview` step trains the 60 ms PICO-format predictor and compares it with extrapolation on the selected student. The [explicit SDK get-up command](#run-the-dedicated-sdk-get-up-command), the knee controller and jump landing tests have separate procedures. Completing the recipe does not establish that the new student matches the [research controller's results](#simulation-results-on-the-trained-research-controller).
 
+### Checking an existing run without restarting it
+
+Use the same work directory and request the outputs you want to check. This
+command reads saved results. It never starts a trainer, runs a simulation,
+creates a W&B run or writes to the work directory.
+
+```bash
+python -m pm01.verify_recipe --work /scratch/pm01-full \
+  --features all --pico-preview --arm-height-output /scratch/pm01-sim --wandb
+```
+
+The default check covers prepared data, split membership, stage receipts,
+paired validation conditions, both student checkpoints, the selected student
+and its export. The three optional output flags also check the mode adapters,
+tracking references, planner and walking-hand reports, PICO predictor and
+paired measurements, and arm bundle. A missing requested output or a mismatch
+raises an error. The JSON includes completion counts and recorded run URLs.
+A successful check says the files agree. It sets no minimum performance.
+
+Omit `--wandb` to check local files offline. With it, the checker reads each
+recorded run by URL, verifies its state and compares the uploaded reports
+and PICO files with local copies. Early three- and five-tracker fits were
+ungrouped. They appear individually in the JSON. The integrated training
+command now supplies the recipe group to those trainers as well.
+
+The December 15 clean CPU smoke check at `9891c50` used a public G1 checkpoint, one BONES
+training clip and one validation clip from another person. Each of the three
+training stages ran two updates (96 control frames). All 12 W&B runs finished,
+and the seven arm bundle files matched. The student completed 0 of 54 mode
+trials. Both PICO methods and the 0.8 and 2.2 m/s planner commands each
+completed 0 of 6 trials. The walking hand probe maintained stance in both
+motions at 0 of 3 delays. This smoke check did not train the speed teacher or
+get-up controllers. To reproduce its configuration, add `--backend sdk`,
+`--workers 1`, `--pico-preview` and `--arm-height-output /scratch/pm01-smoke-arm`
+to the [smoke command](#train-and-evaluate). Keep the G1 MJCF and meshes
+under `gear_sonic/data` when staging the checkout.
+
 ## Replaying the frozen research controllers
 
 The December 15 SIM bundle is for replaying the existing models together. Use the

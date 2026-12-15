@@ -60,6 +60,8 @@ def run(args):
     group = read(recipe)["group"]
     os.environ.update(
         PM01_GROUP=group,
+        # Child trainers which use the W&B default should join the same recipe.
+        WANDB_RUN_GROUP=group,
         PM01_SAVE_EVERY=str(args.save_every),
         PYTHONPATH=str(REPO) + os.pathsep + os.environ.get("PYTHONPATH", ""),
     )
@@ -142,26 +144,14 @@ def run(args):
             )
         if args.through == stage:
             return
-    from pm01.validation import finish
+    from pm01.verify_recipe import StaleEvaluation, selection
 
-    evaluation = WORK / "evaluation"
-    marker = evaluation / "complete.json"
-    results = evaluation / "results.json"
-    export = evaluation / "pm01.pt"
-    complete = all(p.exists() for p in (marker, results, export))
-    if complete:
-        report = read(results)
-        complete = (
-            read(marker)["results_sha256"] == digest(results)
-            and report["export_sha256"] == digest(export)
-            and all(
-                stage in report["validation"]
-                and report["validation"][stage]["checkpoint_sha256"]
-                == digest(WORK / stage / "last.pt")
-                for stage in ("distill", "finetune")
-            )
-        )
-    if not complete:
+    marker = WORK / "evaluation/complete.json"
+    try:
+        selection(WORK)
+    except (FileNotFoundError, StaleEvaluation):
+        from pm01.validation import finish
+
         finish(WORK, group, args.project, args.no_wandb)
     if args.features == "all":
         from pm01.all_modes import run as all_modes
