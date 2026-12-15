@@ -2,6 +2,21 @@
 
 Start from the released G1 weights, original BONES and LAFAN1 recordings, and the official 24-joint EDU model. A single command prepares PM01 references, trains a direct-reference teacher, distills it into SONIC, fine-tunes the decoder with PPO, selects a controller on validation subjects, and exports it. With `--features all` it also fits SMPL, teleop and causal three-tracker input encoders and exercises the released motion planner in the official serial MuJoCo model.
 
+## One command from public inputs
+
+Follow [Environment and data](#environment-and-data) first. Install the MNN runtime for the optional speed teacher. Run from the checkout root in an allocated Isaac training environment with W&B configured. Use a fresh work directory and an unused bundle path.
+
+```bash
+python -m pm01 --profile full --work /scratch/pm01-full \
+  --bones /datasets/bones --lafan /datasets/lafan1.zip \
+  --features all --smpl-dir data/smpl_filtered \
+  --speed-teacher --arm-height-output /scratch/pm01-sim
+```
+
+This trains a new student without previous PM01 jobs. Repeat the command with the same paths to resume from saved stages. See [Train and evaluate](#train-and-evaluate) for the small smoke run and how to inspect the validation scores, export and stage receipts.
+
+`--features all` covers the recipe's input modes. Speed calibration depends on the velocity teacher passing its checks. The short-lookahead PICO experiments, explicit knee and floor recovery controllers, and jump landing tests have separate procedures. Completing the recipe does not establish that the new student matches the [research controller's results](#simulation-results-on-the-trained-research-controller).
+
 ## Running and three-tracker imitation in the serial simulator
 
 The validated motion bundle adds a running reference and a buffered three-point estimator to the daily SONIC controller. Set `PM01_WORK` to a prepared daily bundle containing `controller/last.pt`, the SDK and model assets. Download the reference, its course calibration, and the tracker estimator into that directory or use the files produced by the full training recipe.
