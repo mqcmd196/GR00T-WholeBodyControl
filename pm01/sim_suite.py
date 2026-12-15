@@ -121,27 +121,34 @@ def pack(base, knee, getup, pico, output, sdk=None):
     return receipt
 
 
-def _check_verified(folder, output):
-    """Exercise the installed loaders and one fixed SDK route. Do not score unseen people."""
+def _activate(folder, output):
     folder = folder.resolve(strict=True)
     if output.resolve().is_relative_to(folder):
         raise ValueError("Keep check output outside the suite")
     os.environ["PM01_WORK"] = str(folder)
     os.environ["PM01_SDK"] = str(folder / SDK)
-    import numpy as np
-    import torch
-    from pm01 import getup, headset_reference, paths
-    from pm01.check_directional_course import replay
-    from pm01.modalities import ModeController, load_actor
-    from pm01.pico_forecast import AdaptivePoseForecast
+    from pm01 import paths
 
     if paths.WORK != folder or paths.SDK != folder / SDK:
         raise RuntimeError("Start the SIM check in a fresh Python process")
+    return folder
+
+
+def _check_verified(folder, output):
+    """Exercise the installed loaders and one fixed SDK route. Do not score unseen people."""
+    folder = _activate(folder, output)
+    import numpy as np
+    import torch
+    from pm01 import getup, headset_reference
+    from pm01.check_directional_course import replay
+    from pm01.modalities import ModeController, load_actor
+    from pm01.pico_forecast import AdaptivePoseForecast
+    from pm01.validation import Export
+
     torch.set_num_threads(1)
     actor = load_actor(folder / "controller/last.pt")
     load_actor(folder / KNEE)
     getup_actors = getup.load(folder / GETUP)
-    from pm01.validation import Export
 
     compiled = torch.jit.load(str(folder / "controller/robot-reference.torchscript.pt"), map_location="cpu")
     with torch.inference_mode():
@@ -174,11 +181,13 @@ def main():
         build.add_argument("--" + name, type=Path, required=True)
     build.add_argument("--sdk", type=Path, help="SDK checkout if absent from the command bundle")
     build.add_argument("--check-output", type=Path, help="Run the SDK check after installing")
-    for action in ("verify", "check"):
+    for action in ("verify", "check", "jumps"):
         sub = commands.add_parser(action)
         sub.add_argument("--work", type=Path, required=True)
-        if action == "check":
+        if action != "verify":
             sub.add_argument("--output", type=Path, required=True)
+        if action == "check":
+            sub.add_argument("--include-jumps", action="store_true", help="Also check jump and hold trials")
     args = parser.parse_args()
     if args.command == "pack":
         receipt = pack(args.base, args.knee, args.getup, args.pico, args.output, args.sdk)
@@ -192,6 +201,14 @@ def main():
             report = _check_verified(args.work, args.output)
         print(json.dumps(report))
         if not report["route"]["passed"]:
+            raise SystemExit(1)
+    if args.command == "jumps" or (args.command == "check" and args.include_jumps):
+        _activate(args.work, args.output)
+        from pm01.sim_jump import check
+
+        result = check(args.output if args.command == "jumps" else args.output / "jumps")
+        print(json.dumps(result))
+        if not result["matches_recorded_jumps"]:
             raise SystemExit(1)
 
 

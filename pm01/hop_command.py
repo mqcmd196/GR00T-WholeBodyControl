@@ -143,10 +143,14 @@ class BalancedHop(Command):
 
 
 @torch.inference_mode()
-def replay(a):
+def replay(a, *, measure_hold=False):
     torch.set_num_threads(1)
     cfg = settings()
-    sdk = HopStart(cfg, stand_pose(SDKWalk(cfg).names))
+    if measure_hold:
+        from pm01.sim_jump import LoadedHopStart, jump_and_hold
+
+    start = LoadedHopStart if measure_hold else HopStart
+    sdk = start(cfg, stand_pose(SDKWalk(cfg).names))
     actor = load_actor(a.policy)
     standing = standing_reference(sdk)
     drv = OmegaConf.load(
@@ -237,6 +241,10 @@ def replay(a):
                         controller = ActionCorrection(jump_weights[ms, gain], actor)
                     if preview and (ms, gain) == (40, "sdk"):
                         controller = PreviewJump(preview_model, cfg, actor, jump_weights[ms, gain], alternative)
+                    if measure_hold:
+                        score = jump_and_hold(sdk, cfg, controller, actor, ref, ms // 20)
+                        rows.append(dict(delay_ms=ms, damping=gain, seed=seed, **score))
+                        continue
                     r = simulate(sdk, cfg, controller, ref, ms // 20)
                     r.pop("velocity_xy_m_s")
                     if preview and (ms, gain) == (40, "sdk"):

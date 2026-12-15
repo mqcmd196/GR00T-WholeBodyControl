@@ -100,6 +100,64 @@ explicit commands. Loading the bundle leaves the ordinary policy unchanged.
 The optional G1 planner still requires its own ONNX file. Forecast, jump and
 recovery performance require their own physical evaluations.
 
+### Checking a jump and the return to standing
+
+Use `--include-jumps` to run the steering and jumping checks in one command.
+If the steering check is already complete, use the second command alone.
+
+```bash
+python -m pm01.sim_suite check --work "$PM01_WORK" --include-jumps --output /scratch/pm01-all
+python -m pm01.sim_suite jumps --work "$PM01_WORK" --output /scratch/pm01-jumps
+```
+
+The jump check replays the explicit jump from 16 known standing perturbations
+with SDK and nominal damping, each at 0, 20 and 40 ms. It uses the five packaged
+action corrections. At 20 ms with SDK damping it uses the original jump
+command. The historical control had only the 40 ms SDK correction. The
+[paired validation record](config/sim-jump-validation.json) fixes one outcome
+per seed and setting, in seed order. The control comes from the
+[previous SDK run](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-jump-actions-by-drive-20261203).
+A different success on any one start fails the reproduction check, even if the
+total count stays the same. No policy or seed is selected in this check.
+
+Read `summary.json` for the per-setting comparison and `trials.json` for
+individual physical measurements. The combined command writes these files
+under `jumps/`. The scores answer two separate questions.
+
+* `jump` counts completed reference sequences with a clean takeoff and landing.
+  Both soles must clear the ground by at least 3.5 cm at the peak of a flight
+  lasting at least three control ticks. The original foot-contact and final
+  one-second stability checks still apply.
+* `jump_and_hold` also requires 100 further ticks of standing under the ordinary
+  SONIC controller. The robot keeps its state, action history and delay queue.
+  The target stays at the final pose. Every 20 ms sample must have foot-only
+  support with at least 10% of body weight in vertical foot load, root height
+  above 0.65 m and an upright-axis projection above 0.85. Horizontal drift must
+  stay within 0.20 m of the handoff. Tracking termination remains active.
+  A failed hold cannot erase an earlier successful jump. The extra hold is
+  reported separately from the reproduction exit status.
+
+All 96 original physical scores and termination records matched after moving
+the bundle. The two configurations below use the same starts. The extra two seconds were
+measured only for the integrated configuration.
+
+| Damping | Delay | Prior control | Integrated jump | Jump plus 2 s hold |
+| --- | ---: | ---: | ---: | ---: |
+| SDK | 0 ms | 11/16 | 16/16 | 16/16 |
+| SDK | 20 ms | 3/16 | 3/16 | 3/16 |
+| SDK | 40 ms | 3/16 | 3/16 | 3/16 |
+| Nominal | 0 ms | 5/16 | 7/16 | 7/16 |
+| Nominal | 20 ms | 1/16 | 9/16 | 9/16 |
+| Nominal | 40 ms | 6/16 | 10/16 | 10/16 |
+
+The integrated command gained 23 starts and lost four, all four at zero delay
+with nominal damping. There were 75 qualifying flights ending in foot contact.
+Only 48 completed the jump and the original stability checks. All 48 held for
+the extra two seconds. Across those holds the lowest measured vertical foot
+load was 97% of body weight and the greatest horizontal drift was 1.35 cm.
+Of the 48 early terminations, 41 included foot position error. These results
+apply to a single explicit jump from perturbed standing starts.
+
 ## Running and three-tracker imitation in the serial simulator
 
 The validated motion bundle adds a running reference and a buffered three-point estimator to the daily SONIC controller. Set `PM01_WORK` to a prepared daily bundle containing `controller/last.pt`, the SDK and model assets. Download the reference, its course calibration, and the tracker estimator into that directory or use the files produced by the full training recipe.
