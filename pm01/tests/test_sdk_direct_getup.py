@@ -51,14 +51,14 @@ def test_braking_uses_planar_state_and_rewards_stopping_only_on_feet():
     assert braking[0] > basic[0] and braking[1] < basic[1] and braking[2] == basic[2]
 
 
-@pytest.mark.parametrize("width", [83, 85])
-def test_resume_keeps_actor_critic_and_adam_when_extending_observations(tmp_path, width):
+@pytest.mark.parametrize(("base_width", "width"), [(80, 83), (80, 85), (85, 88)])
+def test_resume_keeps_actor_critic_and_adam_when_extending_observations(tmp_path, base_width, width):
     from pm01.sdk_getup_policy import Getup
     from pm01.train_sdk_getup import restore, save
 
-    parent = Getup()
+    parent = Getup(base_width)
     opt = torch.optim.Adam(parent.parameters(), lr=0.0002)
-    x = torch.randn(5, 80)
+    x = torch.randn(5, base_width)
     (parent.actor(x).sum() + parent.value(x).sum() + parent.log_std.sum()).backward()
     opt.step()
     path = tmp_path / "parent.pt"
@@ -66,14 +66,14 @@ def test_resume_keeps_actor_critic_and_adam_when_extending_observations(tmp_path
     net = Getup(width)
     child_opt = torch.optim.Adam(net.parameters(), lr=0.0002)
     assert restore(path, net, child_opt, "demo") == 1600
-    y = torch.cat((x, torch.randn(5, width - 80)), dim=1)
+    y = torch.cat((x, torch.randn(5, width - base_width)), dim=1)
     for src, dst in ((parent.actor, net.actor), (parent.value, net.value)):
         torch.testing.assert_close(dst(y), src(x))
-        assert dst[0].weight[:, 80:].count_nonzero() == 0
+        assert dst[0].weight[:, base_width:].count_nonzero() == 0
         for key in ("exp_avg", "exp_avg_sq"):
             moments = child_opt.state[dst[0].weight][key]
-            torch.testing.assert_close(moments[:, :80], opt.state[src[0].weight][key])
-            assert moments[:, 80:].count_nonzero() == 0
+            torch.testing.assert_close(moments[:, :base_width], opt.state[src[0].weight][key])
+            assert moments[:, base_width:].count_nonzero() == 0
 
 
 def test_extra_floor_draws_balance_region_then_person():
@@ -148,3 +148,15 @@ def test_checkpoint_grid_can_continue_an_interrupted_series():
     assert [i + 630 for i in checkpoint_schedule(2570, local)] == [630, *range(800, 3201, 400)]
     with pytest.raises(ValueError):
         checkpoint_schedule(10, [11])
+
+
+def test_velocity_follows_contact_columns_without_changing_score_or_reward_inputs():
+    from pm01.sdk_getup_policy import policy_state
+
+    state = torch.arange(95, dtype=torch.float32).expand(2, -1)
+    obs = policy_state(state, contact_velocity=True)
+    assert obs.shape == (2, 88)
+    torch.testing.assert_close(obs[:, :85], policy_state(state))
+    torch.testing.assert_close(obs[:, 85:], state[:, 87:90])
+    with pytest.raises(ValueError):
+        policy_state(state[:, :90], contact_velocity=True)

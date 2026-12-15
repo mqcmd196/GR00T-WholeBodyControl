@@ -1969,3 +1969,7 @@ python -m pm01.sdk_getup_feedback \
   --previous-preview "$SUPPORT_PREVIEW" --roll-panel "$ROLL_PANEL" \
   --knee-panel "$KNEE_PANEL" --work "$FEEDBACK_RUN"
 ```
+
+The repeated three-teacher preview retained the loaded two-second hold on both A416 starts in the official SDK. Across all starts it held 9 of 16 rolls and 9 of 12 knees. Four previously successful rolls were lost. The median planning call took 0.92 seconds. [Paired SDK results](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-sdk-getup-feedback-558883)
+
+To train a single get-up teacher with both regional loads and measured horizontal speed, add `--contact-velocity` to the bilateral contact training command. The SDK projects horizontal root velocity onto the three pelvis axes. The same projection is used on demonstrations, PPO rollouts and serial evaluation. Resuming from an 85-input bilateral teacher initializes the three new actor and critic columns and their Adam moments to zero. This option uses the existing posture reward.

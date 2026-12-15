@@ -101,7 +101,7 @@ def restore(checkpoint, net, opt, dataset):
     weights = ck["model"]
     for key in ("actor.0.weight", "value.0.weight"):
         extra = net.state_dict()[key].shape[1] - weights[key].shape[1]
-        if extra != 0 and not (weights[key].shape[1] == 80 and extra in (3, 5)):
+        if extra != 0 and (weights[key].shape[1], extra) not in ((80, 3), (80, 5), (85, 3)):
             raise ValueError("Incompatible observation columns")
         weights[key] = F.pad(weights[key], (0, extra))
     net.load_state_dict(weights)
@@ -143,10 +143,13 @@ def train(
     diagnostic_updates=(),
     training_collision="sdk",
     checkpoint_updates=None,
+    contact_velocity=False,
 ):
     diagnostic_updates = set(diagnostic_updates)
     if any(t < 1 or t > updates for t in diagnostic_updates):
         raise ValueError("Diagnostic update outside the training run")
+    if contact_velocity and not contact_demos:
+        raise ValueError("The contact-velocity observation requires paired bilateral contact demonstrations")
     if contact_demos and braking:
         raise ValueError("Select one extended observation layout")
     if min(updates, envs, rollout, threads) < 1 or envs * rollout < 8 or bc_steps < 0:
@@ -175,20 +178,20 @@ def train(
     )
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("Missing allocated GPU")
-    net = Getup(inputs=85 if contact_demos else 83 if braking else 80).to(device)
     samples, labels = [torch.as_tensor(source[k], device=device) for k in ("obs", "labels")]
     if samples.shape != (len(labels), 80) or len(samples) != spec["frames"]:
         raise ValueError("Unpaired physical labels")
-    if braking:
+    if contact_demos:
+        loads = load_contact_demos(contact_demos, spec["dataset"], len(samples))
+        samples = torch.cat((samples, torch.as_tensor(loads, device=device, dtype=samples.dtype)), dim=-1)
+    if braking or contact_velocity:
         base = Rotation.from_quat(source["qpos"][:, 3:7], scalar_first=True)
         velocity = source["qvel"][:, :3].copy()
         velocity[:, 2] = 0
         extra = torch.as_tensor(base.inv().apply(velocity), device=device, dtype=samples.dtype)
         samples = torch.cat((samples, extra), dim=-1)
 
-    if contact_demos:
-        loads = load_contact_demos(contact_demos, spec["dataset"], len(samples))
-        samples = torch.cat((samples, torch.as_tensor(loads, device=device, dtype=samples.dtype)), dim=-1)
+    net = Getup(inputs=samples.shape[1]).to(device)
     contact_hash = digest(contact_demos / "contacts.json") if contact_demos else None
 
     def demo(n):
@@ -214,6 +217,7 @@ def train(
                 bc_steps=bc_steps,
                 dataset=spec["dataset"],
                 braking=braking,
+                contact_velocity=contact_velocity,
                 contact_demonstrations=contact_hash,
                 training_collision=training_collision,
                 floor_starts=start_bank,
@@ -236,6 +240,7 @@ def train(
             dataset=spec["dataset"],
             parent=digest(resume_checkpoint) if resume_checkpoint else None,
             actor_inputs=samples.shape[1],
+            contact_velocity=contact_velocity,
             training_collision=training_collision,
             physics_disableflags=int(sdk.m.opt.disableflags),
             checkpoint_updates=cp,
@@ -289,6 +294,7 @@ def train(
         horizon = rng.integers(140, 281, envs)
         state = torch.as_tensor(batch.step(), device=device)
         loaded_frames = np.zeros(5, dtype=np.int64)
+        moving_frames = 0
         for update in range(1, updates + 1):
             trajectory = []
             stable_ticks = 0
@@ -298,7 +304,7 @@ def train(
             net.eval()
             with torch.no_grad():
                 for t in range(rollout):
-                    policy_obs = policy_state(state)
+                    policy_obs = policy_state(state, contact_velocity=contact_velocity)
                     dist = net.distribution(policy_obs)
                     act = dist.sample()
                     cmds = sdk_action(sdk, act.cpu().numpy())
@@ -324,7 +330,7 @@ def train(
                             dist.log_prob(act).sum(-1),
                             net.value(policy_obs).flatten(),
                             reward,
-                            net.value(policy_state(after_step)).flatten(),
+                            net.value(policy_state(after_step, contact_velocity=contact_velocity)).flatten(),
                             torch.from_numpy(done.copy()).to(device),
                         )
                     )
@@ -347,6 +353,9 @@ def train(
             old_log = old_log.flatten()
             if contact_demos:
                 loaded_frames += (ob[:, 80:85].abs() >= 0.10).sum(dim=0).cpu().numpy()
+            if contact_velocity:
+                speeds = ob[:, 85:88].norm(dim=1)
+                moving_frames += (speeds > 0.10).sum().item()
             net.train()
             for _ in range(4):
                 for ids in torch.randperm(n, device=device).tensor_split(8):
@@ -387,10 +396,19 @@ def train(
                         zip(CONTACT_GROUPS, loaded_frames.tolist(), strict=True)
                     )
                     progress["contact_actor_column_norm"] = (
-                        net.actor[0].weight[:, 80:].detach().norm(dim=0).tolist()
+                        net.actor[0].weight[:, 80:85].detach().norm(dim=0).tolist()
                     )
                     progress["contact_value_column_norm"] = (
-                        net.value[0].weight[:, 80:].detach().norm(dim=0).tolist()
+                        net.value[0].weight[:, 80:85].detach().norm(dim=0).tolist()
+                    )
+                if contact_velocity:
+                    progress["planar_moving_frames"] = moving_frames
+                    progress["planar_speed_rms_m_s"] = speeds.square().mean().sqrt().item()
+                    progress["planar_actor_column_norm"] = (
+                        net.actor[0].weight[:, 85:].detach().norm(dim=0).tolist()
+                    )
+                    progress["planar_value_column_norm"] = (
+                        net.value[0].weight[:, 85:].detach().norm(dim=0).tolist()
                     )
                 write(work / "progress.json", progress)
                 if run:
@@ -433,6 +451,11 @@ if __name__ == "__main__":
     p.add_argument("--publish", action="store_true")
     p.add_argument("--resume-checkpoint", type=Path)
     p.add_argument("--braking", action="store_true")
+    p.add_argument(
+        "--contact-velocity",
+        action="store_true",
+        help="Append measured horizontal root velocity in the pelvis frame to the bilateral contact input",
+    )
     p.add_argument("--floor-starts", type=Path, help="Physically measured additional stationary training starts")
     p.add_argument(
         "--contact-demos",
