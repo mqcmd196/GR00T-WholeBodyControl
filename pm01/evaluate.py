@@ -181,9 +181,19 @@ class SDKWalk:
                 h.extend([p.copy()] * 9)
             h.append(p.copy())
         prop = np.concatenate([np.asarray(h).ravel() for h in hist])
+        token = self.reference_token(ref, t, inverse)
+        assert prop.shape == (780,) and token.shape == (631,)
+        return {
+            k: torch.from_numpy(v.astype(np.float32)).reshape(1, 1, -1)
+            for k, v in [("actor_obs", prop), ("tokenizer", token),
+                         ("measured_pelvis_vertical", np.array([d.xpos[self.base, 2], d.qvel[2]])),
+                         ("measured_contact_loads", self.contact_state.fractions(self.m, d).clip(-2, 2))]
+        }
+
+    def reference_token(self, ref, t, inverse):
         f = ref["future"][t]
         orient = (inverse * rot(ref["root_quat_w"][f])).as_matrix()[:, :, :2].ravel()
-        token = np.concatenate(
+        return np.concatenate(
             (
                 [1.0],
                 ref["dof_pos"][f].ravel(),
@@ -192,13 +202,6 @@ class SDKWalk:
                 ref["root_features"][t],
             )
         )
-        assert prop.shape == (780,) and token.shape == (631,)
-        return {
-            k: torch.from_numpy(v.astype(np.float32)).reshape(1, 1, -1)
-            for k, v in [("actor_obs", prop), ("tokenizer", token),
-                         ("measured_pelvis_vertical", np.array([d.xpos[self.base, 2], d.qvel[2]])),
-                         ("measured_contact_loads", self.contact_state.fractions(self.m, d).clip(-2, 2))]
-        }
 
     def errors(self, d, ref, t):
         refrot = rot(ref["root_quat_w"][t])

@@ -27,7 +27,7 @@ class StandCommand(StandHandoff):
         self.previous = np.zeros(24)
         self.boundaries = {}
 
-    def at(self, obs, ref, t, data, sdk):
+    def record_state(self, t, data, sdk):
         for ctrl in (self, self.native):
             if t == ctrl.end:
                 ctrl.source_recovered = strict_rise(sdk)
@@ -40,6 +40,9 @@ class StandCommand(StandHandoff):
                 speed_xy_m_s=float(loads[6]),
                 load_body_weights=dict(zip(GROUPS, loads[:5].tolist(), strict=True)),
             )
+
+    def at(self, obs, ref, t, data, sdk):
+        self.record_state(t, data, sdk)
         x = features(sdk, data, self.previous)
         width = self.net.actor[0].in_features
         if width in (85, 88):
