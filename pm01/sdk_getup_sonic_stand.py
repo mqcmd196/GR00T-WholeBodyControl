@@ -116,7 +116,7 @@ def standing_control(sdk, sonic):
     xy = []
     supported = []
     for _ in range(200):
-        obs = sdk.observations(data, ref, 0, previous, history)
+        obs = SDKWalk.observations(sdk, data, ref, 0, previous, history)
         inputs = torch.cat((obs["tokenizer"][:, 0, 1:], obs["actor_obs"][:, 0]), dim=-1)
         previous = sonic(inputs).reshape(24).numpy().clip(-20, 20)
         advance(sdk, data, previous, fifo)
@@ -218,6 +218,7 @@ def run(teacher, release, prior, roll_panel, knee_panel, work, preflight=False):
     if len(rows) != 14 or any(r["split"] != "train" for r in rows):
         raise ValueError("Unexpected training records")
     refs = load_floor_references(cfg, rows)
+    calibration = standing_control(sdk, sonic)
     if preflight:
         i = read(teacher / "selection.json")["update"]
         first = next(r for r in read(teacher / "fit-probes.json") if r["update"] == i)["roll"][0]
@@ -225,9 +226,11 @@ def run(teacher, release, prior, roll_panel, knee_panel, work, preflight=False):
         result = paired(sdk, cfg, net, sonic, refs[key], first)
         if result["standing_ticks"] < BLEND_TICKS:
             raise ValueError("Fit-only check did not exercise SONIC")
-        write(work / name, dict(key=key, **result))
+        write(work / name, dict(key=key, neutral_stand=calibration, **result))
         return
-    write(work / "standing-control.json", standing_control(sdk, sonic))
+    if calibration != read(work / "preflight.json")["neutral_stand"]:
+        raise ValueError("Neutral standing physics did not reproduce preflight")
+    write(work / "standing-control.json", calibration)
     past = {(r["key"], r["seed"]): r for r in read(prior)["cases"]}
     score = read(teacher / "score.json")
     if (
