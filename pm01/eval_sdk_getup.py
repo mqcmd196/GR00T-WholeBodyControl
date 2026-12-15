@@ -19,6 +19,16 @@ from pm01.sdk_getup_batch import GROUPS, features, measurements
 from pm01.sdk_getup_policy import Getup, sdk_action
 
 
+def getup_observation(sdk, data, previous, width):
+    x = features(sdk, data, previous)
+    if width in (85, 88):
+        x = np.r_[x, sdk.contact_state.fractions(sdk.m, data).clip(-2, 2)].astype(np.float32)
+    if width in (83, 88):
+        rotation = data.xmat[sdk.base].reshape(3, 3)
+        x = np.r_[x, data.qvel[:2] @ rotation[:2]].astype(np.float32)
+    return x
+
+
 class StandCommand(StandHandoff):
     def __init__(self, net, end, native_end):
         super().__init__(None, None, end)
@@ -43,13 +53,7 @@ class StandCommand(StandHandoff):
 
     def at(self, obs, ref, t, data, sdk):
         self.record_state(t, data, sdk)
-        x = features(sdk, data, self.previous)
-        width = self.net.actor[0].in_features
-        if width in (85, 88):
-            x = np.r_[x, sdk.contact_state.fractions(sdk.m, data).clip(-2, 2)].astype(np.float32)
-        if width in (83, 88):
-            rotation = data.xmat[sdk.base].reshape(3, 3)
-            x = np.r_[x, data.qvel[:2] @ rotation[:2]].astype(np.float32)
+        x = getup_observation(sdk, data, self.previous, self.net.actor[0].in_features)
         action = sdk_action(sdk, self.net.actor(torch.from_numpy(x)).numpy())
         self.previous = action
         return torch.from_numpy(action)
