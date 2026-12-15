@@ -41,7 +41,9 @@ class StandCommand(StandHandoff):
                 load_body_weights=dict(zip(GROUPS, loads[:5].tolist(), strict=True)),
             )
         x = features(sdk, data, self.previous)
-        if self.net.actor[0].in_features == 83:
+        if self.net.actor[0].in_features == 85:
+            x = np.r_[x, sdk.contact_state.fractions(sdk.m, data).clip(-2, 2)].astype(np.float32)
+        elif self.net.actor[0].in_features == 83:
             rotation = data.xmat[sdk.base].reshape(3, 3)
             x = np.r_[x, data.qvel[:2] @ rotation[:2]].astype(np.float32)
         action = sdk_action(sdk, self.net.actor(torch.from_numpy(x)).numpy())

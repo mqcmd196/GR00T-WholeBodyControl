@@ -8,7 +8,7 @@ from torch import nn
 class Getup(nn.Module):
     def __init__(self, inputs=80):
         super().__init__()
-        if inputs not in (80, 83):
+        if inputs not in (80, 83, 85):
             raise ValueError("Unexpected SDK observation width")
         self.actor = nn.Sequential(
             nn.Linear(inputs, 256), nn.ELU(), nn.Linear(256, 256), nn.ELU(), nn.Linear(256, 24)
@@ -28,6 +28,8 @@ def sdk_action(sdk, delta):
 
 
 def policy_state(state):
+    if state.shape[-1] == 95:
+        return torch.cat((state[..., :80], state[..., 90:95].clamp(-2, 2)), dim=-1)
     if state.shape[-1] == 90:
         return torch.cat((state[..., :80], state[..., 87:90]), dim=-1)
     return state[..., :80]

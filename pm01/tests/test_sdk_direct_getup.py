@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 import torch
 
 from pm01.sdk_getup_policy import posture_reward
@@ -50,7 +51,8 @@ def test_braking_uses_planar_state_and_rewards_stopping_only_on_feet():
     assert braking[0] > basic[0] and braking[1] < basic[1] and braking[2] == basic[2]
 
 
-def test_resume_keeps_actor_critic_and_adam_when_adding_velocity(tmp_path):
+@pytest.mark.parametrize("width", [83, 85])
+def test_resume_keeps_actor_critic_and_adam_when_extending_observations(tmp_path, width):
     from pm01.sdk_getup_policy import Getup
     from pm01.train_sdk_getup import restore, save
 
@@ -61,10 +63,10 @@ def test_resume_keeps_actor_critic_and_adam_when_adding_velocity(tmp_path):
     opt.step()
     path = tmp_path / "parent.pt"
     save(path, parent, opt, 1, {"dataset": "demo"}, 0.0, base_updates=1599)
-    net = Getup(83)
+    net = Getup(width)
     child_opt = torch.optim.Adam(net.parameters(), lr=0.0002)
     assert restore(path, net, child_opt, "demo") == 1600
-    y = torch.cat((x, torch.randn(5, 3)), dim=1)
+    y = torch.cat((x, torch.randn(5, width - 80)), dim=1)
     for src, dst in ((parent.actor, net.actor), (parent.value, net.value)):
         torch.testing.assert_close(dst(y), src(x))
         assert dst[0].weight[:, 80:].count_nonzero() == 0
@@ -111,3 +113,15 @@ def test_extra_floor_frames_count_real_resets_and_initial_contact(tmp_path):
     assert bank.metrics()["s"] == dict(draws=0, frames=2, first_six=1, arm_or_trunk_loaded=1)
     bank.choose(0, "knee", np.zeros(2))
     assert bank.ids[0] == -1
+
+
+def test_measured_contact_inputs_are_signed_and_exclude_scores_and_speed():
+    from pm01.sdk_getup_policy import policy_state
+
+    x = torch.zeros(3, 95)
+    x[:, 80:90] = 13
+    x[:, 90:] = torch.tensor([-3.0, -0.25, 0.0, 1.5, 4.0])
+    y = policy_state(x)
+    assert y.shape == (3, 85)
+    torch.testing.assert_close(y[:, :80], x[:, :80])
+    torch.testing.assert_close(y[:, 80:], x[:, 90:].clamp(-2, 2))

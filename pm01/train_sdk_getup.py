@@ -13,9 +13,11 @@ from torch import nn
 from torch.nn import functional as F
 
 from pm01.evaluate import settings
+from pm01.floor_contact_state import GROUPS as CONTACT_GROUPS
 from pm01.paths import digest, read, write
 from pm01.prepare_sdk_getup import robot
 from pm01.sdk_getup_batch import SDKBatch
+from pm01.sdk_getup_contact_demos import load as load_contact_demos
 from pm01.sdk_getup_policy import Getup, policy_state, posture_reward, sdk_action
 from pm01.sdk_getup_starts import FloorStarts
 
@@ -98,7 +100,7 @@ def restore(checkpoint, net, opt, dataset):
     weights = ck["model"]
     for key in ("actor.0.weight", "value.0.weight"):
         extra = net.state_dict()[key].shape[1] - weights[key].shape[1]
-        if extra not in (0, 3):
+        if extra != 0 and not (weights[key].shape[1] == 80 and extra in (3, 5)):
             raise ValueError("Incompatible observation columns")
         weights[key] = F.pad(weights[key], (0, extra))
     net.load_state_dict(weights)
@@ -122,7 +124,10 @@ def train(
     resume_checkpoint=None,
     braking=False,
     floor_starts=None,
+    contact_demos=None,
 ):
+    if contact_demos and braking:
+        raise ValueError("Select one extended observation layout")
     if min(updates, envs, rollout, threads) < 1 or envs * rollout < 8 or bc_steps < 0:
         raise ValueError("Expected positive resources and at least eight samples")
     if (resume_checkpoint is None) != (bc_steps > 0) or (braking and resume_checkpoint is None):
@@ -142,10 +147,12 @@ def train(
         raise ValueError("Joint order mismatch")
     extra_starts = FloorStarts(floor_starts, spec["dataset"], sdk, envs) if floor_starts else None
     start_bank = digest(floor_starts / "bank.json") if floor_starts else None
-    batch = SDKBatch(sdk, envs, threads, work / "native", include_planar=braking)
+    batch = SDKBatch(
+        sdk, envs, threads, work / "native", include_planar=braking, include_contacts=bool(contact_demos)
+    )
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("Missing allocated GPU")
-    net = Getup(inputs=83 if braking else 80).to(device)
+    net = Getup(inputs=85 if contact_demos else 83 if braking else 80).to(device)
     samples, labels = [torch.as_tensor(source[k], device=device) for k in ("obs", "labels")]
     if samples.shape != (len(labels), 80) or len(samples) != spec["frames"]:
         raise ValueError("Unpaired physical labels")
@@ -155,6 +162,11 @@ def train(
         velocity[:, 2] = 0
         extra = torch.as_tensor(base.inv().apply(velocity), device=device, dtype=samples.dtype)
         samples = torch.cat((samples, extra), dim=-1)
+
+    if contact_demos:
+        loads = load_contact_demos(contact_demos, spec["dataset"], len(samples))
+        samples = torch.cat((samples, torch.as_tensor(loads, device=device, dtype=samples.dtype)), dim=-1)
+    contact_hash = digest(contact_demos / "contacts.json") if contact_demos else None
 
     def demo(n):
         index = demo_indices(rng, source["lengths"], n)
@@ -179,6 +191,7 @@ def train(
                 bc_steps=bc_steps,
                 dataset=spec["dataset"],
                 braking=braking,
+                contact_demonstrations=contact_hash,
                 floor_starts=start_bank,
                 parent=digest(resume_checkpoint) if resume_checkpoint else None,
             ),
@@ -199,6 +212,7 @@ def train(
             dataset=spec["dataset"],
             parent=digest(resume_checkpoint) if resume_checkpoint else None,
             actor_inputs=samples.shape[1],
+            contact_demonstrations=contact_hash,
             floor_starts=start_bank,
         ),
     )
@@ -248,6 +262,7 @@ def train(
         horizon = rng.integers(140, 281, envs)
         cp = sorted(set([0, updates, *range(400, updates + 1, 400)]))
         state = torch.as_tensor(batch.step(), device=device)
+        loaded_frames = np.zeros(5, dtype=np.int64)
         for update in range(1, updates + 1):
             trajectory = []
             stable_ticks = 0
@@ -304,6 +319,8 @@ def train(
             ob = ob.reshape(n, -1)
             act = act.reshape(n, -1)
             old_log = old_log.flatten()
+            if contact_demos:
+                loaded_frames += (ob[:, 80:85].abs() >= 0.10).sum(dim=0).cpu().numpy()
             net.train()
             for _ in range(4):
                 for ids in torch.randperm(n, device=device).tensor_split(8):
@@ -339,6 +356,16 @@ def train(
                 if extra_starts is not None:
                     progress["extra_start_draws"] = int(extra_starts.draws.sum())
                     progress["extra_start_frames"] = int(extra_starts.frames.sum())
+                if contact_demos:
+                    progress["contact_loaded_frames"] = dict(
+                        zip(CONTACT_GROUPS, loaded_frames.tolist(), strict=True)
+                    )
+                    progress["contact_actor_column_norm"] = (
+                        net.actor[0].weight[:, 80:].detach().norm(dim=0).tolist()
+                    )
+                    progress["contact_value_column_norm"] = (
+                        net.value[0].weight[:, 80:].detach().norm(dim=0).tolist()
+                    )
                 write(work / "progress.json", progress)
                 if run:
                     run.log(progress, step=update)
@@ -376,4 +403,9 @@ if __name__ == "__main__":
     p.add_argument("--resume-checkpoint", type=Path)
     p.add_argument("--braking", action="store_true")
     p.add_argument("--floor-starts", type=Path, help="Physically measured additional stationary training starts")
+    p.add_argument(
+        "--contact-demos",
+        type=Path,
+        help="Paired named contact loads for supervised demonstrations and live SDK policy input",
+    )
     train(**vars(p.parse_args()))

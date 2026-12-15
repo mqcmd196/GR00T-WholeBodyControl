@@ -68,7 +68,7 @@ def build(cache):
 
 
 class SDKBatch:
-    def __init__(self, sdk, n, threads, cache, *, include_planar=False):
+    def __init__(self, sdk, n, threads, cache, *, include_planar=False, include_contacts=False):
         self.sdk = sdk
         self.lib = ctypes.CDLL(str(build(cache)))
         self.stepper = self.lib.pm01_step
@@ -87,6 +87,7 @@ class SDKBatch:
             ctypes.c_double,
             ptr,
             ptr,
+            ptr,
         ]
         self.stepper.restype = ctypes.c_int
         self.threads = threads
@@ -98,8 +99,11 @@ class SDKBatch:
         for b in range(1, sdk.m.nbody):
             self.regions[b] = GROUPS.index("foot" if b in sdk.feet else contact_region(sdk.m.body(b).name))
         self.previous = np.zeros((n, 24))
-        self.out = np.zeros((n, 90), np.float32)
-        self.columns = 90 if include_planar else 87
+        if include_contacts and include_planar:
+            raise ValueError("Specify one extended observation layout")
+        self.contact_groups = np.asarray(sdk.contact_state.geom_group, np.int32) if include_contacts else None
+        self.out = np.zeros((n, 95 if include_contacts else 90), np.float32)
+        self.columns = 95 if include_contacts else 90 if include_planar else 87
 
     def reset_one(self, i, qpos, qvel, previous):
         data = self.data[i]
@@ -133,6 +137,7 @@ class SDKBatch:
             s.floor,
             s.weight_n,
             self.previous.ctypes.data,
+            self.contact_groups.ctypes.data if self.contact_groups is not None else None,
             self.out.ctypes.data,
         )
         if failed:
