@@ -1958,3 +1958,14 @@ For a collision-engine comparison, `--training-collision libccd` selects MuJoCoâ
 
 
 Half of the ordinary roll draws use the extra bank. The original sampling stream still determines episode type, perturbations, and knee and demonstration starts. At each checkpoint, the trainer saves per-record reset and frame counts and measures arm or trunk loading during each episodeâ€™s first six control ticks. The paired assessment also tracks whether the two loaded roll successes of the earlier duration checkpoint were retained.
+
+In run 558883 the bilateral-load teacher reached standing at the boundary on 13 of 16 roll starts in the official SDK. Eleven passed both the initial load criterion and the two-second standing hold. None tracked the original motion through the hold. The same checkpoint passed 11 of 12 original knee starts and one of the two A416 starts. These are previously measured conditions at zero command delay. [SDK measurements and checkpoint comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-sdk-libccd-review-558883)
+
+To test whether a backup can recover a failed rise, supply the three teacher run directories in the order shown. The planner starts with the bilateral teacher. Every 50 control ticks it simulates four joint perturbations per teacher from the current physical state and last applied command. It switches only when a backup keeps more simulated starts standing within the displacement limit. The evaluator records planning time and replays each fixed controller on all 28 starts.
+
+```bash
+python -m pm01.sdk_getup_feedback \
+  --teachers "$BILATERAL_RUN" "$LOADED_STARTS_RUN" "$DURATION_RUN" \
+  --previous-preview "$SUPPORT_PREVIEW" --roll-panel "$ROLL_PANEL" \
+  --knee-panel "$KNEE_PANEL" --work "$FEEDBACK_RUN"
+```

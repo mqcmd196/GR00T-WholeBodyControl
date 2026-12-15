@@ -23,3 +23,14 @@ def test_switch_requires_supported_feet_and_unloaded_upper_body():
     assert support_transfer(np.array([0, 0.02, 0.1, 0.05, 0.31]))
     assert not support_transfer(np.array([0, 0.06, 0.1, 0.05, 0.31]))
     assert not support_transfer(np.array([0, 0.02, 0.1, 0.05, 0.29]))
+
+
+def test_feedback_keeps_current_teacher_on_equal_replica_counts():
+    from pm01.sdk_getup_feedback import SUPPORT_TICKS, select_backup
+
+    stable = np.full((3, COPIES), WINDOW + SUPPORT_TICKS)
+    drift = np.zeros(stable.shape)
+    assert select_backup(2, stable, drift) == (2, [4, 4, 4])
+    drift[0, 1] = 0.201
+    stable[2, 2] -= 1
+    assert select_backup(0, stable, drift) == (1, [3, 4, 3])

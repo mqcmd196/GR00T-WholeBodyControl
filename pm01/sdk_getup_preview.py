@@ -135,8 +135,8 @@ def load_teacher(folder):
         or read(folder / "complete.json")["checkpoints"][str(sel["update"])] != sel["sha256"]
     ):
         raise ValueError("Selected weight hash mismatch")
-    teacher = Getup().eval()
     ck = torch.load(p, map_location="cpu", weights_only=True)
+    teacher = Getup(ck["model"]["actor.0.weight"].shape[1]).eval()
     if ck["updates"] != sel["update"]:
         raise ValueError("Unexpected checkpoint update")
     teacher.load_state_dict(ck["model"])
