@@ -2042,14 +2042,18 @@ python -m pm01.bones_catalog --metadata "$METADATA/seed_metadata_v004.csv" \
 python -m pm01.sdk_getup_geometry --catalog "$OUT/catalog.json" \
   --bones "$BONES" --scan "$OUT/height-scan.json"
 python -m pm01.sdk_getup_geometry --catalog "$OUT/catalog.json" \
-  --bones "$BONES" --scan "$OUT/height-scan.json" --output "$OUT/geometry"
+  --bones "$BONES" --scan "$OUT/height-scan.json" --output "$OUT/geometry" --workers 2
 python -m pm01.sdk_getup_validation \
   --teachers "$BILATERAL_RUN" "$LOADED_STARTS_RUN" "$DURATION_RUN" "$CONTACT_VELOCITY_RUN" \
   --parent "$FALLBACK_RUN" --catalog "$OUT/catalog.json" \
   --panel "$OUT/geometry/motions.json" --work "$OUT/validation"
 ```
 
-The geometry stage retains at most one window per source recording. The SDK then
+The geometry stage retains at most one window per source recording. It records an
+infeasible IK solve as `ik_no_solution`. Other solver errors stop the run. An interrupted
+geometry build keeps completed records in `geometry.partial/receipts`. Repeat the same
+build to reuse those records after the model, code and motion hashes pass verification.
+The SDK then
 measures actual support, rise and two seconds of standing for two perturbations per
 window. Inspect `validation/audit.json` for upper-body and knee groups, losses against
 the primary and original-timeline tracking. A seated rise cannot establish recovery

@@ -86,3 +86,35 @@ def test_two_people_both_starts_required_and_losses_block_advancement():
         summarize(good[:-1])
     with pytest.raises(ValueError):
         summarize(good + good)
+
+
+def test_infeasible_motion_is_cached_and_other_exceptions_stay_fatal(tmp_path, monkeypatch):
+    from mink.exceptions import NoSolutionFound
+    from pm01 import lying_recovery_references as refs
+    from pm01.paths import digest
+    from pm01.sdk_getup_geometry import converted
+
+    row = source("A001")
+    path = tmp_path / row["source"]
+    path.write_text("original")
+    task = row, digest(path), tmp_path, tmp_path, tmp_path
+
+    def infeasible(*args, **kwargs):
+        raise NoSolutionFound("daqp")
+
+    monkeypatch.setattr(refs, "convert_one", infeasible)
+    key, info, windows = converted(task)
+    assert info["retarget"] == {"accepted": False, "rejection_reasons": ["ik_no_solution"]}
+    assert key == row["key"] and not windows
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("configuration failed")
+
+    monkeypatch.setattr(refs, "convert_one", broken)
+    assert converted(task) == (key, info, [])
+    (tmp_path / "receipts" / (key + ".json")).unlink()
+    with pytest.raises(RuntimeError, match="configuration failed"):
+        converted(task)
+    path.write_text("changed")
+    with pytest.raises(ValueError, match="changed"):
+        converted(task)
