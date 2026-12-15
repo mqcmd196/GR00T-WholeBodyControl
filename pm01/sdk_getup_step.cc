@@ -2,11 +2,13 @@
 #include <mujoco/mujoco.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 extern "C" int pm01_step(const mjModel* m, mjData** states, int n, int threads, int ticks,
                         const int* ids, const double* drive, const int* regions, int base,
                         int floor_geom, double weight, const double* actions, const int* contact_groups, float* obs) {
   constexpr int joints = 24;
+  const bool pyramid = mj_isPyramidal(m);
   int invalid = 0;
 #pragma omp parallel for num_threads(threads) schedule(static) reduction(| : invalid)
   for (int i = 0; i < n; ++i) {
@@ -29,7 +31,7 @@ extern "C" int pm01_step(const mjModel* m, mjData** states, int n, int threads, 
     if (std::abs(d->time - (start_time + ticks*m->opt.timestep)) > 1e-9 ||
         d->warning[mjWARN_BADQPOS].number || d->warning[mjWARN_BADQVEL].number ||
         d->warning[mjWARN_BADQACC].number || d->warning[mjWARN_BADCTRL].number)
-      invalid=1;
+      invalid |= 1;
     for (int k = 0; k < joints; ++k) {
       out[k] = d->qpos[ids[k]] - drive[k];
       out[24+k] = d->qvel[ids[24+k]] / 8.;
@@ -46,25 +48,41 @@ extern "C" int pm01_step(const mjModel* m, mjData** states, int n, int threads, 
     bool foot=false, other=false;
     for (int j=0; j<d->ncon; ++j) {
       const mjContact& c=d->contact[j];
-      if (contact_groups && c.efc_address>=0) {
-        const int a=contact_groups[c.geom1], b=contact_groups[c.geom2];
-        if (a!=b) {
-          mjtNum wrench[6];
-          mj_contactForce(m,d,j,wrench);
-          const double vertical=wrench[0]*c.frame[2];
-          if (a>=0) vertical_load[a]-=vertical;
-          if (b>=0) vertical_load[b]+=vertical;
-        }
+      const int g1=c.geom[0], g2=c.geom[1];
+      // A flex contact has a negative geom ID. This policy maps rigid links only.
+      if (g1<0 || g1>=m->ngeom || g2<0 || g2>=m->ngeom) {
+        std::fprintf(stderr, "SDK env %d contact %d: invalid rigid geom IDs %d %d\n", i,j,g1,g2);
+        invalid |= 2;
+        break;
       }
-      if (c.dist>0 || (c.geom1!=floor_geom && c.geom2!=floor_geom)) continue;
-      int g=c.geom1==floor_geom ? c.geom2 : c.geom1;
-      int group=regions[m->geom_bodyid[g]];
-      if (group==4) foot=true;
-      else other=true;
-      if (c.efc_address<0) continue;
+      const bool ground = c.dist<=0 && (g1==floor_geom || g2==floor_geom);
+      int group=-1;
+      if (ground) {
+        const int g = g1==floor_geom ? g2 : g1;
+        group=regions[m->geom_bodyid[g]];
+        if (group==4) foot=true;
+        else other=true;
+      }
+      const int a=contact_groups ? contact_groups[g1] : -1;
+      const int b=contact_groups ? contact_groups[g2] : -1;
+      if ((!ground && a==b) || c.efc_address<0) continue;
+      const int dim=c.dim;
+      const int rows=pyramid && dim>1 ? 2*(dim-1) : dim;
+      if ((dim!=1 && dim!=3 && dim!=4 && dim!=6) || !d->efc_force ||
+          c.efc_address>d->nefc-rows) {
+        std::fprintf(stderr, "SDK env %d contact %d: dim %d, constraint %d of %d\n",
+                     i,j,dim,c.efc_address,static_cast<int>(d->nefc));
+        invalid |= 2;
+        break;
+      }
       mjtNum wrench[6];
       mj_contactForce(m,d,j,wrench);
-      out[80+group]+=std::max(0.,wrench[0])*std::abs(c.frame[2])/weight;
+      const double vertical=wrench[0]*c.frame[2];
+      if (a!=b) {
+        if (a>=0) vertical_load[a]-=vertical;
+        if (b>=0) vertical_load[b]+=vertical;
+      }
+      if (ground) out[80+group]+=std::max(0.,wrench[0])*std::abs(c.frame[2])/weight;
     }
     if (contact_groups)
       for (int k=0;k<5;++k) out[90+k]=vertical_load[k]/weight;
@@ -72,7 +90,7 @@ extern "C" int pm01_step(const mjModel* m, mjData** states, int n, int threads, 
     out[86]=std::hypot(d->qvel[0],d->qvel[1]);
     for (int k=0;k<3;++k)
       out[87+k]=d->qvel[0]*d->xmat[9*base+k] + d->qvel[1]*d->xmat[9*base+3+k];
-    for (int k=0;k<columns;++k) if (!std::isfinite(out[k])) invalid=1;
+    for (int k=0;k<columns;++k) if (!std::isfinite(out[k])) invalid |= 1;
   }
   return invalid;
 }

@@ -1943,4 +1943,16 @@ python -m pm01.train_sdk_getup --work "$RUN" --resume-checkpoint "$PARENT" \
   --bc-steps 0 --updates 3200 --floor-starts "$BANK" --publish
 ```
 
+For the teacher with bilateral contact input, recover the signed vertical loads from the SDK demonstrations and pass them to training.
+
+```bash
+python -m pm01.sdk_getup_contact_demos --dataset "$RUN" --knee-panel "$KNEE_PANEL" \
+  --knee-checkpoint "$KNEE_CHECKPOINT" --output "$CONTACT_DEMOS"
+python -m pm01.train_sdk_getup --work "$RUN" --resume-checkpoint "$PARENT" \
+  --bc-steps 0 --updates 3200 --floor-starts "$BANK" --contact-demos "$CONTACT_DEMOS" --publish
+```
+
+To investigate an interruption, `--diagnostic-updates 600 630 640` saves policy, critic, Adam and progress at the requested updates. Extra snapshots go under `diagnostics/`. Updates that coincide with a regular checkpoint use its usual location. The standard selection panel uses the checkpoint list in `complete.json`, which the trainer writes after the scheduled updates finish.
+
+
 Half of the ordinary roll draws use the extra bank. The original sampling stream still determines episode type, perturbations, and knee and demonstration starts. At each checkpoint, the trainer saves per-record reset and frame counts and measures arm or trunk loading during each episode’s first six control ticks. The paired assessment also tracks whether the two loaded roll successes of the earlier duration checkpoint were retained.

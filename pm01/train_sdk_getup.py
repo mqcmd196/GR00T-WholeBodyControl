@@ -125,7 +125,11 @@ def train(
     braking=False,
     floor_starts=None,
     contact_demos=None,
+    diagnostic_updates=(),
 ):
+    diagnostic_updates = set(diagnostic_updates)
+    if any(t < 1 or t > updates for t in diagnostic_updates):
+        raise ValueError("Diagnostic update outside the training run")
     if contact_demos and braking:
         raise ValueError("Select one extended observation layout")
     if min(updates, envs, rollout, threads) < 1 or envs * rollout < 8 or bc_steps < 0:
@@ -352,7 +356,7 @@ def train(
                 standing_speed_m_s=standing_speed_sum / stable_ticks if stable_ticks else None,
                 elapsed_s=time.monotonic() - started,
             )
-            if update == 1 or update % 10 == 0 or update in cp:
+            if update == 1 or update % 10 == 0 or update in cp or update in diagnostic_updates:
                 if extra_starts is not None:
                     progress["extra_start_draws"] = int(extra_starts.draws.sum())
                     progress["extra_start_frames"] = int(extra_starts.frames.sum())
@@ -369,6 +373,11 @@ def train(
                 write(work / "progress.json", progress)
                 if run:
                     run.log(progress, step=update)
+            if update in diagnostic_updates and update not in cp:
+                folder = work / "diagnostics"
+                folder.mkdir(exist_ok=True)
+                save(folder / f"update-{update}.pt", net, opt, update, spec, after, base_updates)
+                write(folder / f"progress-{update}.json", progress)
             if update in cp:
                 if extra_starts is not None:
                     write(work / f"floor-starts-{update}.json", extra_starts.metrics())
@@ -407,5 +416,12 @@ if __name__ == "__main__":
         "--contact-demos",
         type=Path,
         help="Paired named contact loads for supervised demonstrations and live SDK policy input",
+    )
+    p.add_argument(
+        "--diagnostic-updates",
+        nargs="+",
+        type=int,
+        default=(),
+        help="Save additional model, Adam and progress snapshots for failure diagnosis",
     )
     train(**vars(p.parse_args()))

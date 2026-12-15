@@ -50,6 +50,7 @@ def build(cache):
                 "g++",
                 "-std=c++17",
                 "-O2",
+                "-g1",
                 "-ffp-contract=off",
                 "-fopenmp",
                 "-fPIC",
@@ -101,7 +102,12 @@ class SDKBatch:
         self.previous = np.zeros((n, 24))
         if include_contacts and include_planar:
             raise ValueError("Specify one extended observation layout")
-        self.contact_groups = np.asarray(sdk.contact_state.geom_group, np.int32) if include_contacts else None
+        self.contact_groups = None
+        if include_contacts:
+            groups = np.ascontiguousarray(sdk.contact_state.geom_group, dtype=np.int32)
+            if groups.shape != (sdk.m.ngeom,) or (groups < -1).any() or (groups >= 5).any():
+                raise ValueError("Expected one bilateral contact group per SDK geometry")
+            self.contact_groups = groups
         self.out = np.zeros((n, 95 if include_contacts else 90), np.float32)
         self.columns = 95 if include_contacts else 90 if include_planar else 87
 
@@ -140,6 +146,8 @@ class SDKBatch:
             self.contact_groups.ctypes.data if self.contact_groups is not None else None,
             self.out.ctypes.data,
         )
+        if failed & 2:
+            raise ValueError("Invalid rigid SDK contact or constraint range (see simulator log)")
         if failed:
             raise FloatingPointError("Invalid native SDK state or interrupted simulation clock")
         return self.out[:, : self.columns].copy()
