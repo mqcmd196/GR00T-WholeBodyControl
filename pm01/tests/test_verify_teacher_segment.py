@@ -117,3 +117,42 @@ def test_report_must_cover_actual_resume_weights(segment):
     put(report, json.loads(report.read_text()) | {"teacher_sha256": changed})
     with pytest.raises(ValueError, match="differs from resume"):
         verify(segment, segment, [4])
+
+
+def test_paired_changes_preserve_both_gains_and_losses_across_row_order(segment):
+    report = json.loads((segment / "sdk-4.json").read_text())
+    clips = json.loads((segment / "data/manifest.json").read_text())["clips"]
+    # One gain and one loss can leave the total unchanged.
+    for row in report["cases"]:
+        if row["start"] == "reference" and row["damping"] == "sdk" and row["delay_ms"] == 40:
+            row["completed"] = not row["completed"]
+            row["survival_s"] -= 1
+    report["cases"].reverse()
+    report["scores"]["teacher"], _ = scores(clips, report["cases"])
+    report["teacher_sha256"] = "parent"
+    base = segment / "parent.json"
+    put(base, report)
+    result = verify(segment, segment, [4], baseline=base)
+    paired = result["reports"]["4"]["paired"]
+    assert paired["baseline_sha256"] == "parent"
+    groups = paired["groups"]
+    assert groups["all"]["before"] == groups["all"]["after"] == 12
+    assert groups["all"]["gained"] == groups["all"]["lost"] == 1
+    assert groups["LAFAN_walk"]["by_delay_ms"]["40"]["gained"] == 1
+    assert groups["LAFAN_walk"]["by_delay_ms"]["40"]["mean_delta_s"] == 0.25
+    assert groups["BONES"]["by_delay_ms"]["40"]["lost"] == 1
+    assert groups["official_stand"]["lost"] == groups["official_stand"]["gained"] == 0
+
+
+@pytest.mark.parametrize("field", ["library_sha256", "independent_test_used", "cases", "scores"])
+def test_reject_invalid_baseline(segment, field):
+    report = json.loads((segment / "sdk-4.json").read_text())
+    if field == "cases":
+        report["cases"][0] = report["cases"][1]
+    elif field == "scores":
+        report["scores"]["teacher"]["all"]["completed"] += 1
+    else:
+        report[field] = True
+    put(segment / "baseline.json", report)
+    with pytest.raises(ValueError):
+        verify(segment, segment, [4], baseline=segment / "baseline.json")

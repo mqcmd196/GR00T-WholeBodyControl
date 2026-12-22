@@ -59,6 +59,11 @@ subset at 40 ms. With `--wandb`, it checks the training update, every reported
 group count, and the uploaded report contents. It makes up to four read attempts
 if a run has just finished syncing. It never starts training or uploads results.
 Use the next segment's cumulative update numbers for later checks.
+To measure regressions, add `--baseline /scratch/pm01-full/sdk-12000.json`
+when checking the next segment. Each report includes gains, losses and the
+change in mean survival time by motion group and command delay. Cases must
+match by clip, starting pose, damping profile and delay. The baseline must
+come from the same validation library. This comparison does not select a model.
 
 ### Checking an existing run without restarting it
 

@@ -12,7 +12,7 @@ from pm01.teacher_segments import stage_marker
 from pm01.verify_recipe import check_split, panel, readback, require
 
 
-def scores(clips, cases):
+def _groups(clips, cases):
     check_split(clips, cases)
     panel(cases, ("clip", "start"))
     sources = {row["key"]: row["source"] for row in clips}
@@ -28,6 +28,11 @@ def scores(clips, cases):
         else:
             category = "LAFAN_walk" if name.startswith("walk") else "LAFAN_other"
         groups.setdefault(category, []).append(row)
+    return groups
+
+
+def scores(clips, cases):
+    groups = _groups(clips, cases)
     result = {
         name: dict(
             cases=len(rows),
@@ -40,7 +45,43 @@ def scores(clips, cases):
     return result, dict(cases=len(walk40), completed=sum(r["completed"] for r in walk40))
 
 
-def verify(work, reports, milestones, *, api_factory=None, attempts=1, wait=time.sleep):
+def paired_changes(clips, baseline, candidate):
+    """Count gains and losses on the same starts, damping profiles and command delays."""
+    require(baseline["library_sha256"] == candidate["library_sha256"], "Different validation libraries")
+    for report in (baseline, candidate):
+        require(report["independent_test_used"] is False, "Expected validation reports")
+        measured, _ = scores(clips, report["cases"])
+        require(measured == report["scores"]["teacher"], "Inconsistent paired teacher scores")
+
+    def key(row):
+        return row["clip"], row["start"], row["damping"], row["delay_ms"]
+
+    old = {key(row): row for row in baseline["cases"]}
+    require(old.keys() == {key(row) for row in candidate["cases"]}, "Unpaired validation cases")
+
+    def compare(rows):
+        before = [old[key(row)] for row in rows]
+        return dict(
+            cases=len(rows),
+            before=sum(r["completed"] for r in before),
+            after=sum(r["completed"] for r in rows),
+            gained=sum(new["completed"] and not prev["completed"] for prev, new in zip(before, rows)),
+            lost=sum(prev["completed"] and not new["completed"] for prev, new in zip(before, rows)),
+            mean_delta_s=mean(new["survival_s"] - prev["survival_s"] for prev, new in zip(before, rows)),
+        )
+
+    groups = {}
+    for name, rows in _groups(clips, candidate["cases"]).items():
+        groups[name] = compare(rows)
+        groups[name]["by_delay_ms"] = {
+            str(delay): compare([row for row in rows if row["delay_ms"] == delay]) for delay in (0, 20, 40)
+        }
+    return dict(
+        baseline_sha256=baseline["teacher_sha256"], candidate_sha256=candidate["teacher_sha256"], groups=groups
+    )
+
+
+def verify(work, reports, milestones, *, api_factory=None, attempts=1, wait=time.sleep, baseline=None):
     """Check the current boundary without unpickling weights or starting a new run."""
     from pm01.paths import digest, read
 
@@ -62,6 +103,7 @@ def verify(work, reports, milestones, *, api_factory=None, attempts=1, wait=time
     for name in ("data/manifest.json", "data/validation.pkl"):
         require(digest(work / name) == prepared[name], f"Changed input {name}")
     clips = read(work / "data/manifest.json")["clips"]
+    reference = read(baseline) if baseline is not None else None
     urls = {"teacher": marker["wandb_url"]}
     downloads, expected, results = {}, {}, {}
     for step in milestones:
@@ -76,6 +118,8 @@ def verify(work, reports, milestones, *, api_factory=None, attempts=1, wait=time
         measured, walk40 = scores(clips, report["cases"])
         require(report["scores"]["teacher"] == measured, f"SDK scores disagree at {step}")
         results[str(step)] = dict(scores=measured, walk40=walk40, report_sha256=digest(reports / filename))
+        if reference is not None:
+            results[str(step)]["paired"] = paired_changes(clips, reference, report)
         urls[name] = report["wandb"]
         downloads[name] = (reports, [filename])
         expected[name] = {f"teacher/{key}/completed": value["completed"] for key, value in measured.items()}
@@ -108,6 +152,7 @@ def main():
     parser.add_argument(
         "--wandb", action="store_true", help="Also verify the training run and uploaded SDK reports"
     )
+    parser.add_argument("--baseline", type=Path, help="Prior teacher SDK JSON on this validation library")
     args = parser.parse_args()
     os.environ["PM01_WORK"] = str(args.work.resolve())
     factory = None
@@ -117,7 +162,9 @@ def main():
         def factory():
             return wandb.Api(timeout=60)
 
-    result = verify(args.work, args.reports_dir, args.milestones, api_factory=factory, attempts=4)
+    result = verify(
+        args.work, args.reports_dir, args.milestones, api_factory=factory, attempts=4, baseline=args.baseline
+    )
     print(json.dumps(result, indent=2, allow_nan=False))
 
 
