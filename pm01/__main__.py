@@ -16,6 +16,7 @@ def run(args):
 
     from pm01.paths import ASSETS, CONFIG, DATA, REPO, WORK, digest, read, write
     from pm01.sources import G1_SHA
+    from pm01.teacher_segments import stage_marker, teacher_target
 
     counts = (2, 2, 2) if args.profile == "smoke" else (48000, 8000, 6000)
     counts = dict(zip(STAGES[1:4], counts))
@@ -26,6 +27,7 @@ def run(args):
             if getattr(args, s + "_updates") is not None
         }
     )
+    teacher_stop = teacher_target(counts["teacher"], args.teacher_until, args.backend, args.through)
     num_envs = args.envs or (
         2 if args.backend == "sdk" else 32 if args.profile == "smoke" else 1024
     )
@@ -98,18 +100,32 @@ def run(args):
         out = WORK / stage
         out.mkdir(exist_ok=True)
         os.environ.update(PM01_STAGE=stage, PM01_STAGE_DIR=str(out), PM01_TOTAL=str(total))
-        marker = out / "complete.json"
+        stop = teacher_stop if stage == "teacher" else total
+        marker = out / stage_marker(stage, stop, total)
+        os.environ.pop("PM01_TEACHER_SEGMENT", None)
+        if stop != total:
+            os.environ["PM01_TEACHER_SEGMENT"] = str(stop)
+            if (out / "complete.json").exists():
+                raise ValueError("The full teacher has already finished")
         ckpt = out / "last.pt"
         saved = (
             torch.load(ckpt, weights_only=True, map_location="cpu", mmap=True)["updates"]
             if ckpt.exists()
             else 0
         )
-        if saved != total or not marker.exists():
-            if saved >= total:
+        if stage == "teacher" and 0 < saved < total:
+            prior = out / stage_marker(stage, saved, total)
+            if prior.is_file():
+                completed = read(prior)
+                if (completed["updates"], completed["target"], completed["checkpoint_sha256"]) != (
+                    saved, total, digest(ckpt)
+                ):
+                    raise ValueError("Changed teacher checkpoint at a segment boundary")
+        if saved != stop or not marker.exists():
+            if saved >= stop or marker.exists():
                 raise ValueError(f"Invalid completion record for {stage}")
             cfg = OmegaConf.load(CONFIG / "training.yaml")
-            cfg.algo.config.num_learning_iterations = total - saved
+            cfg.algo.config.num_learning_iterations = stop - saved
             cfg.num_envs = num_envs
             cfg.seed = args.seed
             cfg.use_wandb = stage == "distill" and not args.no_wandb
@@ -138,10 +154,14 @@ def run(args):
                 )
             else:
                 subprocess.run([sys.executable, *cmd], cwd=REPO, check=True)
-        if not ckpt.exists() or not marker.exists() or read(marker)["updates"] != total:
+        if not ckpt.exists() or not marker.exists() or read(marker)["updates"] != stop:
             raise RuntimeError(
                 f"{stage} exited without its expected checkpoint and completion record"
             )
+        if stop != total:
+            receipt = read(marker)
+            if receipt["target"] != total or receipt["checkpoint_sha256"] != digest(ckpt):
+                raise ValueError("Teacher segment does not match its saved checkpoint")
         if args.through == stage:
             return
     from pm01.verify_recipe import StaleEvaluation, selection
@@ -205,6 +225,9 @@ def main():
     p.add_argument("--through", choices=STAGES, default="evaluate")
     p.add_argument("--backend", choices=("isaac", "sdk"), default="isaac")
     p.add_argument("--envs", type=int)
+    p.add_argument(
+        "--teacher-until", type=int, help="Cumulative Isaac teacher update to stop at in this job"
+    )
     p.add_argument(
         "--arm-height-output", type=Path,
         help="Also package the selected controller with PM01 distal arm feedback in this directory",

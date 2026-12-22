@@ -17,6 +17,33 @@ This trains a new student without previous PM01 jobs. Repeat the command with th
 
 `--features all` covers the recipe's input modes. Speed calibration depends on the velocity teacher passing its checks. The optional `--pico-preview` step trains the 60 ms PICO-format predictor and compares it with extrapolation on the selected student. The [explicit SDK get-up command](#run-the-dedicated-sdk-get-up-command), the knee controller and jump landing tests have separate procedures. Completing the recipe does not establish that the new student matches the [research controller's results](#simulation-results-on-the-trained-research-controller).
 
+### Splitting the Isaac teacher across allocations
+
+The full recipe has a 48,000-update teacher. If it exceeds a job limit, add
+`--through teacher --teacher-until 12000` to the full command above. This
+prepares the original recordings and stops at update 12,000. For later
+allocations use the same work directory and cumulative bounds of 24,000 and
+36,000. Omit both flags to finish the remaining teacher updates and proceed
+to the student. To stop at a stage boundary, keep `--through teacher` or
+`--through distill`. Each invocation runs in the current allocation only.
+
+The intermediate receipt `teacher/segment-12000.json` binds the saved weights
+to their update count. The next segment replaces `teacher/last.pt`. Set
+`PM01_KEEP_EVERY=4000` before training to keep numbered teacher checkpoints
+at multiples of the save interval. PPO restores the policy, critic, optimizer
+and scheduler. Simulator states and random trajectories restart. Intermediate
+segments use separate W&B runs in the recipe group. The final teacher writes
+`teacher/complete.json`.
+
+For a CPU validation before distillation, use a retained checkpoint and
+the same SDK and description paths, if supplied during preparation.
+
+```bash
+python -m pm01.teacher_validation --teacher-only --work /scratch/pm01-full \
+  --checkpoint /scratch/pm01-full/teacher/update-12000.pt \
+  --out /scratch/pm01-full/sdk-12000.json --workers 2
+```
+
 ### Checking an existing run without restarting it
 
 Use the same work directory and request the outputs you want to check. This

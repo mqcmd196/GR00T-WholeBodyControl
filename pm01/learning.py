@@ -120,10 +120,14 @@ class StageCallback(TrainerCallback):
             self.walk_counts = install_counts(kw["env"], walk_sampling["weights"])
         import wandb
 
+        self.segment = int(os.environ["PM01_TEACHER_SEGMENT"]) if "PM01_TEACHER_SEGMENT" in os.environ else None
+        run_id = os.environ["PM01_GROUP"] + "-" + os.environ["PM01_STAGE"]
+        if self.segment is not None:
+            run_id += f"-until-{self.segment}"
         self.run = wandb.init(
             project=os.environ["PM01_PROJECT"],
             group=os.environ["PM01_GROUP"],
-            id=os.environ["PM01_GROUP"] + "-" + os.environ["PM01_STAGE"],
+            id=run_id,
             resume="allow",
             dir=str(self.out),
             name="pm01-" + os.environ["PM01_STAGE"],
@@ -191,5 +195,7 @@ class StageCallback(TrainerCallback):
         self.finished = True
         step = self.offset + state.global_step
         self.persist(step, kw, "last.pt")
-        write(self.out / "complete.json", dict(updates=step, wandb_url=self.run.url))
+        from pm01.teacher_segments import record_end
+
+        record_end(self.out, step, self.run.url, self.segment, int(os.environ.get("PM01_TOTAL", step)))
         self.run.finish()
