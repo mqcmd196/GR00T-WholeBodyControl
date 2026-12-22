@@ -280,7 +280,7 @@ def check_arm(work, output, policy, all_modes):
     return dict(files=len(expected), manifest=digest(output / "manifest.json"))
 
 
-def readback(api, group, urls, downloads, updates):
+def readback(api, group, urls, downloads, updates, *, expected_summaries=None):
     from pm01.paths import digest
 
     runs = {}
@@ -295,6 +295,9 @@ def readback(api, group, urls, downloads, updates):
         require(run.state == "finished" and (run.group == group or legacy), f"Wrong W&B state or group for {name}")
         if name in updates:
             require(run.summary.get("update") == updates[name], f"Wrong W&B update count for {name}")
+        for key, expected in (expected_summaries or {}).get(name, {}).items():
+            actual = run.summary.get(key)
+            require(actual == expected, f"W&B {name}/{key} expected {expected!r}, got {actual!r}")
         runs[path] = dict(stage=name, group=run.group, state=run.state)
         if name in downloads:
             base, files = downloads[name]

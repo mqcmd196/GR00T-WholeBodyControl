@@ -44,6 +44,22 @@ python -m pm01.teacher_validation --teacher-only --work /scratch/pm01-full \
   --out /scratch/pm01-full/sdk-12000.json --workers 2
 ```
 
+Before resuming, check the current teacher segment against its SDK reports.
+For the first segment, save the reports above as `sdk-4000.json`, `sdk-8000.json`
+and `sdk-12000.json` using the corresponding numbered checkpoints.
+
+```bash
+python -m pm01.verify_teacher_segment --work /scratch/pm01-full \
+  --reports-dir /scratch/pm01-full --milestones 4000 8000 12000 --wandb
+```
+
+The last update must match the current resume checkpoint. The check recomputes
+the metrics from the individual validation trials, including the LAFAN walk
+subset at 40 ms. With `--wandb`, it checks the training update, every reported
+group count, and the uploaded report contents. It makes up to four read attempts
+if a run has just finished syncing. It never starts training or uploads results.
+Use the next segment's cumulative update numbers for later checks.
+
 ### Checking an existing run without restarting it
 
 Use the same work directory and request the outputs you want to check. This
