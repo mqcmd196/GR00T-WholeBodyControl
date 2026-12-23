@@ -4,9 +4,10 @@ import joblib
 import numpy as np
 import torch
 import wandb
-from pm01.paths import DATA, digest, write
-from pm01.models import build
+
 from pm01.evaluate import evaluate
+from pm01.models import build
+from pm01.paths import DATA, digest, write
 
 
 class Export(torch.nn.Module):
@@ -31,17 +32,24 @@ def export_robot_reference(actor, path):
 
 
 @torch.inference_mode()
-def finish(work, group, project, no_wandb):
+def finish(work, group, project, no_wandb, *, distill_report=None):
+    from pm01.verify_recipe import verified_distillation
+
     torch.set_num_threads(1)
-    data = joblib.load(DATA / "validation.pkl")
+    if distill_report is None:
+        data = joblib.load(DATA / "validation.pkl")
+        stages = ("distill", "finetune")
+    else:
+        raw, validated = verified_distillation(work, distill_report)
+        stages = ("distill",)
     actor = build(True).eval()
     results = {}
-    for stage in ("distill", "finetune"):
+    for stage in stages:
         path = work / stage / "last.pt"
         actor.load_state_dict(
             torch.load(path, weights_only=True, map_location="cpu", mmap=True)["policy"]
         )
-        cases = evaluate(actor, data)
+        cases = evaluate(actor, data) if distill_report is None else validated["cases"]
         score = (
             sum(row["completed"] for row in cases),
             float(np.mean([row["survival_s"] for row in cases])),
@@ -55,18 +63,16 @@ def finish(work, group, project, no_wandb):
     )
     out = work / "evaluation"
     out.mkdir(exist_ok=True)
-    model = Export(actor)
-    inputs = torch.zeros(1, 1410)
-    compiled = torch.jit.trace(model, inputs)
-    compiled.save(str(out / "pm01.pt"))
-    sample = torch.randn_like(inputs)
-    torch.testing.assert_close(torch.jit.load(str(out / "pm01.pt"))(sample), model(sample))
+    export_robot_reference(actor, out / "pm01.pt")
     report = dict(
         selected=selected,
         validation=results,
         independent_test_used=False,
         export_sha256=digest(out / "pm01.pt"),
     )
+    if distill_report is not None:
+        (out / "distill-sdk.json").write_bytes(raw)
+        report.update(finetune_skipped=True, standalone_sha256=digest(out / "distill-sdk.json"))
     with wandb.init(
         project=project,
         group=group,
@@ -76,6 +82,10 @@ def finish(work, group, project, no_wandb):
     ) as run:
         for name, entry in results.items():
             run.summary[name + "/completed"], run.summary[name + "/mean_seconds"] = entry["score"]
+        if distill_report is not None:
+            run.summary["finetune_skipped"] = True
+            if not no_wandb:
+                run.save(str(out / "distill-sdk.json"), base_path=str(out), policy="now")
         write(out / "results.json", report)
         if not no_wandb:
             run.save(str(out / "results.json"), base_path=str(out), policy="now")

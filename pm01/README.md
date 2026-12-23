@@ -95,6 +95,32 @@ directory, the same `--teacher-updates` and model paths, and a fresh output
 directory. Omit `--through distill`. Retain the original environment count
 and seed when overriding their defaults.
 
+### Checking input modes when the student fails the PPO criteria
+
+Use a separate copy of the completed student work directory before starting
+PPO. The standalone SDK report must cover the final distilled weights and
+the exact validation library. The following commands export the robot
+controller, train the input adapters and evaluate the input modes without
+updating the robot policy. Set the original SDK and description paths as above.
+
+```bash
+python -m pm01 --profile full --work /scratch/pm01-integration \
+  --bones /datasets/bones --lafan /datasets/lafan1.zip \
+  --teacher-updates 30000 --integrate-distilled /scratch/pm01-student/sdk-8000.json \
+  --description "$PM01_DESCRIPTION" --sdk "$PM01_SDK" \
+  --features all --smpl-dir data/smpl_filtered --pico-preview \
+  --arm-height-output /scratch/pm01-integration-arm
+python -m pm01.verify_recipe --work /scratch/pm01-integration --distilled-only \
+  --features all --pico-preview --arm-height-output /scratch/pm01-integration-arm --wandb
+```
+
+The verifier recomputes the SDK counts from the saved cases. It records
+zero student PPO updates and checks the export against the selected
+distilled checkpoint. The default full-recipe check rejects this partial
+result. Keep the original student directory for any subsequent PPO run.
+This procedure uses simulated tracking inputs. The planner's 2.2 m/s
+command is assessed by the measured speed of the robot.
+
 ### Checking an existing run without restarting it
 
 Use the same work directory and request the outputs you want to check. This

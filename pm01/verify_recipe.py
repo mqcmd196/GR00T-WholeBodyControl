@@ -48,8 +48,33 @@ def check_split(clips, cases):
     return dict(train=len(clips) - len(held), validation=len(held))
 
 
-def selection(work):
-    """Verify the selection, both candidate weights and the resulting export."""
+def verified_distillation(work, report_path):
+    """Bind an existing standalone SDK report to the exact student and validation library."""
+    from pm01.paths import digest, read
+    from pm01.verify_teacher_segment import scores
+
+    require(not (work / "finetune").exists(), "Use a separate work directory without PPO results")
+    prepared = read(work / "prepared.json")
+    for name in ("data/manifest.json", "data/validation.pkl"):
+        require(digest(work / name) == prepared[name], f"Changed input {name}")
+    raw = report_path.read_bytes()
+    report = json.loads(raw)
+    require(
+        report["independent_test_used"] is False
+        and report["student_evaluation_sha256"] is None
+        and set(report["scores"]) == {"student_candidate"},
+        "Expected a standalone validation report",
+    )
+    require(report["library_sha256"] == prepared["data/validation.pkl"], "Wrong SDK validation library")
+    require(report["student_candidate_sha256"] == digest(work / "distill/last.pt"), "Wrong distilled weights")
+    clips = read(work / "data/manifest.json")["clips"]
+    measured, _ = scores(clips, report["cases"])
+    require(measured == report["scores"]["student_candidate"], "Wrong standalone SDK scores")
+    return raw, report
+
+
+def selection(work, *, distilled_only=False):
+    """Verify the selection, its declared candidate set and the resulting export."""
     from pm01.paths import digest, read
 
     out = work / "evaluation"
@@ -60,7 +85,13 @@ def selection(work):
     if report["export_sha256"] != digest(out / "pm01.pt"):
         raise StaleEvaluation("Changed export")
     candidates = report["validation"]
-    order = ("distill", "finetune")
+    order = ("distill",) if distilled_only else ("distill", "finetune")
+    require(report.get("finetune_skipped", False) is distilled_only, "Different evaluation stages")
+    if distilled_only:
+        source = out / "distill-sdk.json"
+        require(digest(source) == report["standalone_sha256"], "Changed standalone report")
+        _, original = verified_distillation(work, source)
+        require(candidates["distill"]["cases"] == original["cases"], "Changed standalone cases")
     require(
         report["independent_test_used"] is False and set(candidates) == set(order), "Unexpected selection data"
     )
@@ -77,7 +108,8 @@ def selection(work):
             and math.isclose(survival, math.fsum(r["survival_s"] for r in rows) / len(rows)),
             f"Wrong validation score for {stage}",
         )
-    require(starts["distill"] == starts["finetune"], "Unpaired candidate starts")
+    if not distilled_only:
+        require(starts["distill"] == starts["finetune"], "Unpaired candidate starts")
     winner = max(order, key=lambda k: candidates[k]["score"])
     require(record["selected"] == report["selected"] == winner, "Inconsistent validation selection")
     return winner, candidates
@@ -308,7 +340,7 @@ def readback(api, group, urls, downloads, updates, *, expected_summaries=None):
     return runs
 
 
-def verify(work, all_modes=False, pico=False, arm=None, api=None):
+def verify(work, all_modes=False, pico=False, arm=None, api=None, *, distilled_only=False):
     from pm01.paths import digest, read
     from pm01.sources import G1_REV, G1_SHA
 
@@ -337,10 +369,13 @@ def verify(work, all_modes=False, pico=False, arm=None, api=None):
         checkpoints={},
         urls=urls,
     )
-    winner, candidates = selection(work)
+    winner, candidates = selection(work, distilled_only=distilled_only)
+    if distilled_only:
+        result["skipped_stages"] = ["finetune"]
+        result["updates"] = {**settings["updates"], "finetune": 0}
     clips = read(work / "data/manifest.json")["clips"]
     result["clips"] = check_split(clips, candidates[winner]["cases"])
-    for stage in ("teacher", "distill", "finetune"):
+    for stage in ("teacher", *candidates):
         folder = work / stage
         if stage == "teacher" and "teacher_selection_sha256" in recipe:
             from pm01.select_teacher import check_selection
@@ -380,6 +415,8 @@ def verify(work, all_modes=False, pico=False, arm=None, api=None):
     policy = result["checkpoints"][winner]
     urls["evaluation"] = read(work / "evaluation/complete.json")["url"]
     downloads = {"evaluation": (work / "evaluation", ["results.json"])}
+    if distilled_only:
+        downloads["evaluation"][1].append("distill-sdk.json")
     if all_modes:
         result["modes"] = check_modes(work, policy, settings["profile"] == "smoke", pico, urls, downloads)
     if arm:
@@ -395,6 +432,7 @@ def main():
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--features", choices=("robot", "all"), default="robot")
     parser.add_argument("--pico-preview", action="store_true")
+    parser.add_argument("--distilled-only", action="store_true", help="Verify an explicit integration without PPO")
     parser.add_argument("--arm-height-output", type=Path)
     parser.add_argument(
         "--wandb", action="store_true", help="Read back recorded runs and compare uploaded reports"
@@ -406,7 +444,10 @@ def main():
         import wandb
 
         api = wandb.Api(timeout=60)
-    result = verify(args.work, args.features == "all", args.pico_preview, args.arm_height_output, api)
+    result = verify(
+        args.work, args.features == "all", args.pico_preview, args.arm_height_output, api,
+        distilled_only=args.distilled_only,
+    )
     print(json.dumps(result, indent=2, allow_nan=False))
 
 

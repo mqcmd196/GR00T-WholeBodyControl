@@ -180,3 +180,94 @@ def test_missing_entire_clip_or_training_person_leak():
         check_split(records + [dict(key="other", split="validation", subject="b")], cases())
     with pytest.raises(ValueError, match="overlap"):
         check_split([records[0], records[1] | {"subject": "a"}], cases())
+
+
+def distilled_report(work):
+    from pm01.verify_teacher_segment import scores
+
+    (work / "finetune").rename(work / "other-stage")
+    clips = [
+        {"key": "t", "split": "train", "subject": "a", "source": "a.csv"},
+        {"key": "step", "split": "validation", "subject": "b", "source": "b.csv"},
+    ]
+    prepared = json.loads((work / "prepared.json").read_text())
+    prepared["data/manifest.json"] = put(work, "data/manifest.json", {"clips": clips})
+    put(work, "prepared.json", prepared)
+    report = json.loads((work / "evaluation/results.json").read_text())
+    del report["validation"]["finetune"]
+    data = report["validation"]["distill"]
+    sdk = dict(
+        independent_test_used=False,
+        student_candidate_sha256=data["checkpoint_sha256"],
+        student_evaluation_sha256=None,
+        library_sha256=prepared["data/validation.pkl"],
+        cases=data["cases"],
+        scores={"student_candidate": scores(clips, data["cases"])[0]},
+    )
+    report.update(finetune_skipped=True, standalone_sha256=put(work, "evaluation/distill-sdk.json", sdk))
+    save_results(work, report)
+    return sdk, report
+
+
+def test_integrate_distilled_is_explicit_and_reports_zero_ppo(work):
+    distilled_report(work)
+    with pytest.raises(ValueError, match="stages"):
+        verify(work)
+    result = verify(work, distilled_only=True)
+    assert result["updates"] == {"teacher": 2, "distill": 2, "finetune": 0}
+    assert result["skipped_stages"] == ["finetune"]
+    assert result["selected"] == "distill" and set(result["scores"]) == {"distill"}
+    assert set(result["checkpoints"]) == {"teacher", "distill"}
+    assert not (work / "finetune").exists()
+    (work / "other-stage").rename(work / "finetune")
+    with pytest.raises(ValueError, match="without PPO"):
+        verify(work, distilled_only=True)
+
+
+@pytest.mark.parametrize("field", ["weight", "library", "test", "score", "panel", "altered", "other"])
+def test_integration_rejects_inconsistent_standalone_evidence(work, field):
+    sdk, report = distilled_report(work)
+    if field == "weight":
+        sdk["student_candidate_sha256"] = "wrong"
+    elif field == "library":
+        sdk["library_sha256"] = "wrong"
+    elif field == "test":
+        sdk["independent_test_used"] = True
+    elif field == "score":
+        sdk["scores"]["student_candidate"]["all"]["completed"] = 1
+    elif field == "panel":
+        sdk["cases"].pop()
+    elif field == "altered":
+        report["validation"]["distill"]["cases"] = [dict(row, first_failure=None) for row in cases()]
+    else:
+        sdk["student_evaluation_sha256"] = "other student"
+    report["standalone_sha256"] = put(work, "evaluation/distill-sdk.json", sdk)
+    save_results(work, report)
+    with pytest.raises(ValueError):
+        verify(work, distilled_only=True)
+
+
+def test_integration_never_starts_a_trainer_from_empty_work(tmp_path, monkeypatch):
+    import sys
+
+    from pm01 import __main__ as entry, paths
+
+    monkeypatch.setattr(paths, "WORK", tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "pm01",
+            "--work",
+            str(tmp_path),
+            "--bones",
+            "bones",
+            "--lafan",
+            "lafan.zip",
+            "--integrate-distilled",
+            "missing.json",
+        ],
+    )
+    with pytest.raises(ValueError, match="completed training"):
+        entry.main()
+    assert not (tmp_path / "recipe.json").exists()

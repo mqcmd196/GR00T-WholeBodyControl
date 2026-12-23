@@ -18,6 +18,15 @@ def run(args):
     from pm01.sources import G1_SHA
     from pm01.teacher_segments import stage_marker, teacher_target
 
+    integration = args.integrate_distilled is not None
+    if integration:
+        if args.through != "evaluate" or (WORK / "finetune").exists():
+            raise ValueError("Distilled integration requires --through evaluate and no PPO directory")
+        for name in ("recipe.json", "prepared.json", "distill/complete.json", "distill/last.pt"):
+            if not (WORK / name).is_file():
+                raise ValueError(f"Distilled integration requires completed training inputs: {name}")
+    elif (WORK / "evaluation/distill-sdk.json").exists():
+        raise ValueError("Use --integrate-distilled here or run PPO in a separate work directory")
     counts = (2, 2, 2) if args.profile == "smoke" else (48000, 8000, 6000)
     counts = dict(zip(STAGES[1:4], counts))
     counts.update(
@@ -105,6 +114,8 @@ def run(args):
     if args.through == "prepare":
         return
     for stage, total in counts.items():
+        if integration and stage == "finetune":
+            continue
         if stage == "teacher" and fixed_teacher:
             check_selection(WORK, record)
             continue
@@ -134,6 +145,8 @@ def run(args):
                     saved, total, digest(ckpt)
                 ):
                     raise ValueError("Changed teacher checkpoint at a segment boundary")
+        if integration and (saved != stop or not marker.is_file()):
+            raise ValueError(f"Refusing to start {stage} during distilled integration")
         if saved != stop or not marker.exists():
             if saved >= stop or marker.exists():
                 raise ValueError(f"Invalid completion record for {stage}")
@@ -181,11 +194,14 @@ def run(args):
 
     marker = WORK / "evaluation/complete.json"
     try:
-        selection(WORK)
+        selection(WORK, distilled_only=integration)
+        if integration and digest(args.integrate_distilled) != digest(WORK / "evaluation/distill-sdk.json"):
+            raise ValueError("Use the original standalone SDK report for this work directory")
     except (FileNotFoundError, StaleEvaluation):
         from pm01.validation import finish
 
-        finish(WORK, group, args.project, args.no_wandb)
+        finish(WORK, group, args.project, args.no_wandb, distill_report=args.integrate_distilled)
+        selection(WORK, distilled_only=integration)
     if args.features == "all":
         from pm01.all_modes import run as all_modes
 
@@ -244,6 +260,10 @@ def main():
     p.add_argument(
         "--arm-height-output", type=Path,
         help="Also package the selected controller with PM01 distal arm feedback in this directory",
+    )
+    p.add_argument(
+        "--integrate-distilled", type=Path, metavar="SDK_REPORT",
+        help="Export and integrate a finished student using its standalone SDK evaluation, skipping PPO",
     )
     p.add_argument("--features", choices=("robot", "all"), default="robot")
     p.add_argument(
