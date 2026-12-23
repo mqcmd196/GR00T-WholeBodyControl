@@ -1,8 +1,8 @@
 """Online DAgger with a fixed PM01 teacher on student-visited physical states."""
 
 import os
-import sys
 from pathlib import Path
+import sys
 
 
 def create_imitation_env(cfg):
@@ -34,14 +34,15 @@ def create_imitation_env(cfg):
 
 
 def train(teacher_checkpoint=None):
-    import torch
     import numpy as np
-    import wandb
     from omegaconf import OmegaConf
-    from pm01.paths import WORK, write
+    import torch
+    import wandb
+
+    from pm01.learning import save
     from pm01.modalities import load_actor
     from pm01.models import build, project
-    from pm01.learning import save
+    from pm01.paths import WORK, write
     from pm01.sonic_action_imitation import train_rollout
 
     out = Path(os.environ["PM01_STAGE_DIR"])
@@ -91,6 +92,10 @@ def train(teacher_checkpoint=None):
             run.log(dict(update=step, **metrics))
             if step % int(os.environ["PM01_SAVE_EVERY"]) == 0 or step == limit:
                 store("last.pt", step)
+                keep = int(os.environ.get("PM01_KEEP_EVERY", "0"))
+                if keep and step % keep == 0:
+                    # save() replaces last.pt atomically. Retain the immutable inode for SDK evaluation.
+                    os.link(out / "last.pt", out / f"update-{step}.pt")
                 write(out / "progress.json", dict(updates=step, **metrics))
         write(out / "complete.json", dict(updates=limit, wandb_url=run.url))
 
@@ -98,6 +103,7 @@ def train(teacher_checkpoint=None):
 if __name__ == "__main__":
     import argparse
     import traceback
+
     from isaaclab.app import AppLauncher
 
     parser = argparse.ArgumentParser(description=__doc__)

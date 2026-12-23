@@ -59,7 +59,17 @@ def run(args):
             write(recipe, existing)
     if not recipe.exists():
         write(recipe, dict(settings=spec, group="pm01-" + uuid.uuid4().hex[:12]))
-    group = read(recipe)["group"]
+    record = read(recipe)
+    group = record["group"]
+    fixed_teacher = "teacher_selection_sha256" in record
+    if fixed_teacher != (WORK / "teacher/selection.json").exists():
+        raise ValueError("Inconsistent teacher selection and recipe")
+    if fixed_teacher and (args.teacher_until is not None or args.through == "teacher"):
+        raise ValueError("A selected teacher is fixed. Resume training in its original workspace.")
+    if fixed_teacher:
+        from pm01.select_teacher import check_selection
+
+        check_selection(WORK, record)
     os.environ.update(
         PM01_GROUP=group,
         # Child trainers which use the W&B default should join the same recipe.
@@ -95,6 +105,9 @@ def run(args):
     if args.through == "prepare":
         return
     for stage, total in counts.items():
+        if stage == "teacher" and fixed_teacher:
+            check_selection(WORK, record)
+            continue
         import torch
 
         out = WORK / stage

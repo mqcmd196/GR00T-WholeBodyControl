@@ -315,6 +315,10 @@ def verify(work, all_modes=False, pico=False, arm=None, api=None):
     require(all_modes or not pico, "PICO verification requires all modes")
     recipe = read(work / "recipe.json")
     settings = recipe["settings"]
+    require(
+        ("teacher_selection_sha256" in recipe) == (work / "teacher/selection.json").exists(),
+        "Inconsistent teacher selection and recipe",
+    )
     prepared = read(work / "prepared.json")
     check_files(
         work, prepared, {"data/train.pkl", "data/validation.pkl", "data/manifest.json", "assets/g1_policy.pt"}
@@ -338,6 +342,25 @@ def verify(work, all_modes=False, pico=False, arm=None, api=None):
     result["clips"] = check_split(clips, candidates[winner]["cases"])
     for stage in ("teacher", "distill", "finetune"):
         folder = work / stage
+        if stage == "teacher" and "teacher_selection_sha256" in recipe:
+            from pm01.select_teacher import check_selection
+
+            selected = check_selection(work, recipe)
+            result["teacher_selection"] = selected
+            result["checkpoints"]["teacher"] = selected["checkpoint_sha256"]
+            if api is not None:
+                scores = read(folder / "validation.json")["scores"]["teacher"]
+                result["source_wandb"] = readback(
+                    api,
+                    selected["source_group"],
+                    {"training": selected["source_wandb"], "validation": selected["validation_wandb"]},
+                    {},
+                    {"training": selected["trained"]},
+                    expected_summaries={
+                        "validation": {f"teacher/{k}/completed": row["completed"] for k, row in scores.items()}
+                    },
+                )
+            continue
         receipt = read(folder / "complete.json")
         count = settings["updates"][stage]
         require(count > 0 and receipt["updates"] == count, f"Incomplete {stage}")

@@ -156,3 +156,60 @@ def test_reject_invalid_baseline(segment, field):
     put(segment / "baseline.json", report)
     with pytest.raises(ValueError):
         verify(segment, segment, [4], baseline=segment / "baseline.json")
+
+
+def test_separate_validated_student_directory(segment):
+    import torch
+
+    from pm01.paths import digest, read
+    from pm01.select_teacher import branch, check_selection
+    from pm01.sources import G1_SHA
+
+    parent = segment / "parent"
+    parent.mkdir()
+    (parent / ".lock").touch()
+    for name in ("recipe.json", "teacher", "data", "prepared.json"):
+        (segment / name).rename(parent / name)
+    recipe = read(parent / "recipe.json")
+    recipe["settings"]["g1_sha256"] = G1_SHA
+    put(parent / "recipe.json", recipe)
+    prepared = read(parent / "prepared.json")
+    for path in ("assets/g1_policy.pt", "data/train.pkl"):
+        prepared[path] = put(parent / path, [1])
+    put(parent / "assets/sdk_drive.json", {})
+    put(parent / "prepared.json", prepared)
+    checkpoint = parent / "teacher/update-2.pt"
+    torch.save(dict(policy={"a": 1}, critic={"v": 1}, updates=2, scheduler={"last_epoch": 2}), checkpoint)
+    out = segment / "student"
+    report = segment / "sdk-4.json"
+    with pytest.raises(ValueError, match="different teacher"):
+        branch(parent, out, 2, report)
+    put(report, read(report) | {"teacher_sha256": digest(checkpoint)})
+    before = {p: digest(p) for p in parent.rglob("*") if p.is_file()}
+    branch(parent, out, 2, report)
+    child = read(out / "recipe.json")
+    assert child["group"] != recipe["group"]
+    assert child["settings"]["updates"]["teacher"] == 2
+    selected = check_selection(out, child)
+    assert (selected["selected"], selected["trained"], selected["target"]) == (2, 4, 8)
+    assert not (out / "teacher/complete.json").exists()
+    with pytest.raises(ValueError, match="fresh directory"):
+        branch(parent, out, 2, report)
+    put(out / "teacher/last.pt", [0])
+    with pytest.raises(ValueError, match="selected teacher weights"):
+        check_selection(out, child)
+    assert {p: digest(p) for p in parent.rglob("*") if p.is_file()} == before
+
+
+def test_compare_student_against_validated_teacher(segment):
+    from pm01.verify_teacher_segment import paired_changes
+
+    report = json.loads((segment / "sdk-4.json").read_text())
+    clips = json.loads((segment / "data/manifest.json").read_text())["clips"]
+    student = dict(
+        report, student_candidate_sha256="student", scores={"student_candidate": report["scores"]["teacher"]}
+    )
+    del student["teacher_sha256"]
+    paired = paired_changes(clips, report, student)
+    assert paired["candidate_sha256"] == "student"
+    assert paired["groups"]["all"]["gained"] == paired["groups"]["all"]["lost"] == 0

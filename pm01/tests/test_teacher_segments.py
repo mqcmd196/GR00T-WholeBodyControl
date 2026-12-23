@@ -109,6 +109,13 @@ def test_validate_before_students_exist(workdir_for_teacher, monkeypatch):
     saved = paths.read(out)
     assert saved["student_evaluation_sha256"] is None and not saved["independent_test_used"]
     assert saved["scores"]["teacher"]["all"] == {"completed": 2, "cases": 6, "mean_s": 1.0}
+    teacher_validation.compare(folder, out, 1, "local", True, folder / "weights", student=True, student_only=True)
+    student = paths.read(out)
+    assert student["student_evaluation_sha256"] is None
+    assert student["student_candidate_sha256"] == saved["teacher_sha256"]
+    assert student["scores"] == {"student_candidate": saved["scores"]["teacher"]}
+    with pytest.raises(ValueError, match="student checkpoint"):
+        teacher_validation.compare(folder, out, 1, "local", True, folder / "weights", student_only=True)
     rows.pop()
     with pytest.raises(ValueError, match="duplicate"):
         teacher_validation.compare(folder, out, 1, "local", True, folder / "weights", teacher_only=True)

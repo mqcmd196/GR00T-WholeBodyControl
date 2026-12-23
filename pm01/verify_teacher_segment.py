@@ -48,10 +48,13 @@ def scores(clips, cases):
 def paired_changes(clips, baseline, candidate):
     """Count gains and losses on the same starts, damping profiles and command delays."""
     require(baseline["library_sha256"] == candidate["library_sha256"], "Different validation libraries")
+    hashes = []
     for report in (baseline, candidate):
         require(report["independent_test_used"] is False, "Expected validation reports")
         measured, _ = scores(clips, report["cases"])
-        require(measured == report["scores"]["teacher"], "Inconsistent paired teacher scores")
+        label = "student_candidate" if "student_candidate_sha256" in report else "teacher"
+        hashes.append(report[f"{label}_sha256"])
+        require(measured == report["scores"][label], "Inconsistent paired policy scores")
 
     def key(row):
         return row["clip"], row["start"], row["damping"], row["delay_ms"]
@@ -77,7 +80,7 @@ def paired_changes(clips, baseline, candidate):
             str(delay): compare([row for row in rows if row["delay_ms"] == delay]) for delay in (0, 20, 40)
         }
     return dict(
-        baseline_sha256=baseline["teacher_sha256"], candidate_sha256=candidate["teacher_sha256"], groups=groups
+        baseline_sha256=hashes[0], candidate_sha256=hashes[1], groups=groups
     )
 
 

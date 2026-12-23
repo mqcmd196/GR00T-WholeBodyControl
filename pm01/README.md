@@ -65,6 +65,36 @@ change in mean survival time by motion group and command delay. Cases must
 match by clip, starting pose, damping profile and delay. The baseline must
 come from the same validation library. This comparison does not select a model.
 
+### Distilling a validated earlier teacher
+
+If the teacher stops improving, keep its original training directory intact.
+For example, after completing a 36,000-update segment, score a retained
+30,000-update checkpoint as above and create a fresh student directory.
+
+```bash
+export PM01_DESCRIPTION=/scratch/pm01-full/sources/description PM01_SDK=/scratch/pm01-full/sources/sdk
+python -m pm01.select_teacher --work /scratch/pm01-full --update 30000 \
+  --report /scratch/pm01-full/sdk-30000.json --out /scratch/pm01-student
+PM01_KEEP_EVERY=400 python -m pm01 --profile full --work /scratch/pm01-student \
+  --teacher-updates 30000 --through distill --save-every 100 \
+  --bones /datasets/bones --lafan /datasets/lafan1.zip \
+  --description /scratch/pm01-full/sources/description --sdk /scratch/pm01-full/sources/sdk
+python -m pm01.teacher_validation --student-only --work /scratch/pm01-student \
+  --student-checkpoint /scratch/pm01-student/distill/update-8000.pt \
+  --out /scratch/pm01-student/sdk-8000.json --workers 2
+```
+
+Use the original SDK and description directories throughout. For separate
+validation commands set `PM01_SDK` and `PM01_DESCRIPTION` to those paths.
+The new directory contains copies of the prepared inputs, fixed weights,
+validation report and a hashed `teacher/selection.json` receipt. This records
+the selected, trained and planned update counts separately. It leaves the
+original recipe resumable and creates a separate W&B group for the student.
+To continue through PPO and export, use the full command with the new work
+directory, the same `--teacher-updates` and model paths, and a fresh output
+directory. Omit `--through distill`. Retain the original environment count
+and seed when overriding their defaults.
+
 ### Checking an existing run without restarting it
 
 Use the same work directory and request the outputs you want to check. This

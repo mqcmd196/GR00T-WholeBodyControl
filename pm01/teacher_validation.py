@@ -21,7 +21,9 @@ def case_key(row):
     return row["clip"], row["start"], row["damping"], row["delay_ms"]
 
 
-def compare(work, out, workers, project, offline, policy, *, student=False, teacher_only=False):
+def compare(
+    work, out, workers, project, offline, policy, *, student=False, teacher_only=False, student_only=False
+):
     import joblib
     import wandb
 
@@ -35,8 +37,11 @@ def compare(work, out, workers, project, offline, policy, *, student=False, teac
             raise ValueError(f"Prepared input changed: {path}")
     if teacher_only and student:
         raise ValueError("A student cannot be evaluated with --teacher-only")
+    if student_only and not student:
+        raise ValueError("A student checkpoint is required with --student-only")
+    standalone = teacher_only or student_only
     students = {}
-    if not teacher_only:
+    if not standalone:
         selected = work / "evaluation/results.json"
         if digest(selected) != read(work / "evaluation/complete.json")["results_sha256"]:
             raise ValueError("Student evaluation differs from its completion record")
@@ -54,6 +59,8 @@ def compare(work, out, workers, project, offline, policy, *, student=False, teac
     chunks = [{key: motions[key] for key in keys[i::width]} for i in range(width)]
     candidate = "student_candidate" if student else "teacher"
     title = "SONIC distillation comparison" if student else "Direct teacher and SONIC in the same SDK"
+    if student_only:
+        title = "PM01 standalone SONIC student"
     with wandb.init(
         project=project,
         group=read(work / "recipe.json")["group"],
@@ -65,7 +72,7 @@ def compare(work, out, workers, project, offline, policy, *, student=False, teac
             joblib.delayed(score_policy)(policy, chunk, student) for chunk in chunks
         )
         rows = sorted((r for part in parts for r in part), key=case_key)
-        if teacher_only:
+        if standalone:
             from pm01.verify_recipe import check_split, panel as verify_panel
 
             check_split(read(manifest)["clips"], rows)
@@ -100,7 +107,7 @@ def compare(work, out, workers, project, offline, policy, *, student=False, teac
             dict(
                 **{f"{candidate}_sha256": digest(policy)},
                 library_sha256=digest(library),
-                student_evaluation_sha256=None if teacher_only else digest(selected),
+                student_evaluation_sha256=None if standalone else digest(selected),
                 cases=rows,
                 scores=scores,
                 independent_test_used=False,
@@ -117,6 +124,9 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--teacher-only", action="store_true", help="Score a teacher before distillation")
+    parser.add_argument(
+        "--student-only", action="store_true", help="Score a SONIC checkpoint before PPO or export"
+    )
     checkpoint = parser.add_mutually_exclusive_group()
     checkpoint.add_argument("--checkpoint", type=Path, help="Direct teacher to compare with the original students")
     checkpoint.add_argument(
@@ -127,6 +137,8 @@ def main():
     args = parser.parse_args()
     if args.teacher_only and args.student_checkpoint:
         parser.error("--teacher-only cannot be used with --student-checkpoint")
+    if args.student_only and not args.student_checkpoint:
+        parser.error("--student-only requires --student-checkpoint")
     if args.workers < 1:
         parser.error("--workers must be positive")
     work = args.work.resolve()
@@ -143,6 +155,7 @@ def main():
         policy,
         student=args.student_checkpoint is not None,
         teacher_only=args.teacher_only,
+        student_only=args.student_only,
     )
 
 
