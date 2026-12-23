@@ -121,6 +121,121 @@ result. Keep the original student directory for any subsequent PPO run.
 This procedure uses simulated tracking inputs. The planner's 2.2 m/s
 command is assessed by the measured speed of the robot.
 
+### Comparing the integrated student with earlier controllers
+
+The [full input run](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/3djbajw0)
+used the 30,000-update teacher and the final 8,000-update SONIC student.
+It kept the controller frozen while fitting the input models. The walking
+check required 44 of 96 trials at both 7,200 and 8,000 updates. The student
+completed 43 and 41, so the run skipped controller PPO. The student completed
+387 of 612 standalone SDK trials. The earlier student completed 376 and the
+research controller completed 439. We kept the research controller.
+
+The two student columns below use the same validation recordings, two damping
+settings and 0, 20 and 40 ms command delays. Each trial lasts up to ten
+seconds. The 64 recordings include 62 with paired SMPL data. The earlier
+column uses the 24,000-update teacher's student (419085, evaluated in 421359).
+The current column uses 641573, evaluated in 643889. Gains and losses count
+changes to individual trials. The last two rows use 180 ms of future input.
+
+| Simulated input | Trials | Earlier | Current | Gained | Lost | Mean time change (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Robot reference | 384 | 280 | 286 | 23 | 17 | −0.118 |
+| Public SMPL encoder | 372 | 92 | 84 | 7 | 15 | −0.223 |
+| Adapted SMPL encoder | 372 | 266 | 284 | 25 | 7 | +0.263 |
+| Public VR encoder | 384 | 95 | 83 | 6 | 18 | −0.345 |
+| Adapted VR with recorded legs | 384 | 272 | 267 | 17 | 22 | −0.104 |
+| VR with planner legs | 384 | 47 | 41 | 6 | 12 | −0.122 |
+| Head and hands with past history | 384 | 58 | 106 | 48 | 0 | +1.143 |
+| Three-point reference estimate | 384 | — | 175 | — | — | — |
+| Five-point reference estimate | 384 | — | 246 | — | — | — |
+
+On the [virtual PICO panel](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/2xj8013p),
+adaptive prediction at 60 ms completed 274/372 versus 266/372 for extrapolation,
+gaining 11 and losing 3. In the [walking hand check](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/stucv7yl)
+the student stayed upright in the rest and gesture trials at all three delays.
+For a requested 20 cm left hand lift, the left hand rose 20.14–20.35 cm
+and the right moved at most 1.07 mm vertically. With a 0.65 m/s request,
+mean forward speed during the gesture over seconds 2–6 was 0.430–0.596 m/s,
+down from 0.586–0.616 m/s for the earlier student.
+
+With the original G1 planner, the current student and the research controller
+(400798/500) both completed 6/6 at 0.8 m/s. Their measured forward medians
+over seconds 3–9 were 0.696–0.800 and 0.727–0.754 m/s, respectively.
+At 2.2 m/s both completed 0/6. The student stopped tracking at 0.64–3.78 s
+and the research controller at 3.82–6.66 s. The 2.063 m/s reference speed
+describes the planner output. The dedicated running references used in the
+[research controller checks](#replaying-the-frozen-research-controllers)
+exercise a different command path.
+
+The student bundle adds arm height feedback to robot references. On five
+training starts at 0 and 40 ms the PyTorch and TorchScript outputs agreed
+exactly over 1,593 physical frames. Corrections affected only arm joints
+on 135 frames. Nine starts reached the 160-frame limit. One ended at 3.06 s.
+
+### Replaying the 60 ms input comparison
+
+Use the installed research bundle and the arm output from the distilled
+integration command. Both use the **same** 60 ms three- and five-point
+estimators from the research bundle. Each uses its own SMPL adapter and
+PICO predictor. The SMPL and PICO paths send tokens directly to the decoder.
+The tracker estimators produce robot references and use arm feedback.
+The full training command above produces the separate 180 ms estimators.
+
+Use the full validation library and the original BONES and paired SMPL files
+listed in the [fixed 15-clip panel](config/input_validation.json). This is
+a regression check on 13 known validation people. All inputs are simulated.
+Each new output directory gets a plan with the model and code hashes. Running
+the same command after interruption reuses finished modes and resumes from
+the last complete six-condition clip. Keep the original plan and reports
+together. Use a fresh directory if the inputs change.
+
+```bash
+unset PM01_SDK PM01_DESCRIPTION
+RESEARCH=/scratch/pm01-sim-integrated
+WORK=/scratch/pm01-integration
+ARM=/scratch/pm01-integration-arm
+RESULTS=/scratch/pm01-input-regression
+COMMON=(--library "$WORK/data/validation.pkl" --bones /datasets/bones
+        --smpl-dir data/smpl_filtered --trackers "$RESEARCH/modes" --workers 2)
+python -m pm01.input_regression replay "${COMMON[@]}" --bundle "$RESEARCH" \
+  --pico-forecast "$RESEARCH/modes/pico-60ms/predictor/forecast.npz" \
+  --output "$RESULTS/baseline"
+python -m pm01.input_regression replay "${COMMON[@]}" --bundle "$ARM" \
+  --pico-forecast "$WORK/modes/pico-60ms/predictor/forecast.npz" \
+  --output "$RESULTS/candidate"
+python -m pm01.input_regression compare --baseline "$RESULTS/baseline" \
+  --candidate "$RESULTS/candidate" --output "$RESULTS/comparison.json"
+```
+
+The comparison gives results per recording and per delay. Arm and ankle
+errors use the shared portion of each pair of trials, aligned by pelvis
+heading. Each recorded side contributes equally. The reconnect sequence
+removes the right ankle on frames 18–42 and 66–87 and the left on 43–108.
+A trial ending before frame 109 cannot measure recovery after reconnection.
+
+The [paired measurements](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-full-modes-regression-20261223)
+compare 90 conditions per row in the research and current arm bundles.
+The paired root mean square errors (RMSE) are in cm and use only the time
+until the first controller in each pair stops tracking.
+
+| 60 ms input | Completed, research → current | Gained / lost | Mean seconds | Arm RMSE | Ankle RMSE |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SMPL with held future frames | 62 → 40 | 2 / 24 | 8.203 → 6.354 | 6.56 → 7.96 | 9.42 → 10.98 |
+| Virtual PICO with adaptive prediction | 83 → 63 | 0 / 20 | 9.633 → 8.514 | 6.38 → 7.83 | 9.00 → 10.66 |
+| Three points | 48 → 47 | 3 / 4 | 6.448 → 6.469 | 4.11 → 5.04 | 7.62 → 8.55 |
+| Five points | 71 → 72 | 1 / 0 | 8.357 → 8.292 | 4.87 → 5.95 | 5.60 → 6.65 |
+| Five points with ankle outages | 68 → 66 | 4 / 6 | 7.948 → 7.720 | 4.16 → 5.11 | 5.95 → 6.49 |
+
+The student's five-point completion count increased by one while arm and
+ankle errors rose. With outages, 72 trials continued beyond reconnection
+and 66 finished. All six losses relative to intact five-point tracking
+came from one stooping clip, `injured_torso_stoop_down_R_004__A217`.
+Foot position crossed the limit at 2.06–2.08 s, before both ankle inputs
+returned at 2.18 s. The 90 virtual PICO trials reproduced the corresponding
+full-panel completion flags, survival times, first failures and arm errors.
+These comparisons use overlapping validation data.
+
 ### Checking an existing run without restarting it
 
 Use the same work directory and request the outputs you want to check. This
