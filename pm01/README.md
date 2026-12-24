@@ -21,10 +21,49 @@ python -m pm01.pipeline --work /scratch/pm01-reproduction \
   --smpl-dir data/smpl_filtered --workers 2
 ```
 
-This runs in the current allocation. It does not submit or extend jobs.
-The measured full run required several allocations. For a short allocation
-use the following sequence instead, with one training invocation per GPU
-allocation. Run the SDK checks on CPU after each corresponding job exits.
+This runs in the current allocation. The measured full run required
+several allocations.
+
+### One command across Slurm allocations
+
+From a persistent CPU session with permission to run local SDK checks and
+submit jobs, activate the shared training environment and run the following
+command. The checkout, Python interpreter, work directory and inputs must be
+accessible at the same paths on the CPU host and all GPU nodes.
+
+```bash
+python -m pm01.pipeline --work /scratch/pm01-slurm \
+  --stage-runner "$PWD/pm01/slurm_stage.py" \
+  --bones /datasets/bones --lafan /datasets/lafan1.zip \
+  --smpl-dir data/smpl_filtered --workers 2
+```
+
+The [example runner](slurm_stage.py) requests one GB200, 32 CPUs and at
+most ten hours per stage on the `gpu` partition. It submits preparation,
+each teacher segment, distillation, optional PPO and the final input
+integration sequentially. Each job is submitted on hold with requeue
+disabled. The runner records the job ID before release and waits for a
+successful accounting record. Standalone SDK checks, checkpoint selection
+and verification stay on the CPU host. See `slurm/` for job records and
+output. The example has been tested with simulated Slurm commands.
+
+Resume an interrupted driver with `python -m pm01.pipeline --work /scratch/pm01-slurm`.
+The plan pins the runner's absolute path and SHA256. The example reconnects
+to the recorded job. A failed or unconfirmed submission stops the pipeline
+without a retry. Check the stage log, the job record and Slurm before
+attempting recovery. Site accounting and project quotas are managed externally.
+
+A custom executable receives the stage name (for example `teacher-12000`)
+and the full Python argument vector as separate arguments. It must wait for
+completion, pass the environment through to training and return the stage
+exit status. `PM01_PIPELINE_WORK` points to the parent directory.
+`PM01_STAGE_RECONNECT=1` requests reconnection to the previous invocation
+without a new submission.
+
+### Manual allocation boundaries
+
+To manage allocations yourself, omit `--stage-runner` and use one training
+invocation per allocation. Run the SDK checks on CPU after each job exits.
 Continue to 36,000 only after the 24,000 checks pass.
 
 ```bash
@@ -84,6 +123,10 @@ training, selection or export artifacts cause an error in that mode.
   and `arm/` for the exported arm-feedback bundle. The final check is
   `receipts/evaluate.json`. Replay of the 20 saved SDK panels reproduced
   both teacher continuation decisions, the stop at 36k and the PPO skip.
+  A CPU replay recreated the selected teacher directory and exported the
+  saved 8k student with and without arm correction from archived SDK results,
+  with zero maximum difference from either original export across 64 inputs
+  and all 24 outputs per input.
   The measurements below come from the earlier segmented commands. A fresh
   end-to-end GPU run of this wrapper remains unverified.
 
@@ -325,6 +368,38 @@ Foot position crossed the limit at 2.06–2.08 s, before both ankle inputs
 returned at 2.18 s. The 90 virtual PICO trials reproduced the corresponding
 full-panel completion flags, survival times, first failures and arm errors.
 These comparisons use overlapping validation data.
+
+#### Experimental support during ankle outages
+
+For an ablation on the simulated G1 tracking geometry, use the same
+five-point weights and 15 development clips as the regression above.
+The optional estimator keeps a foot at its last measured pose when its
+sole was nearly flat and stationary. It releases the estimate on sustained
+torso movement or when a measurement returns. Missing ankle poses are
+masked before computing support. The default estimator remains unchanged.
+
+```bash
+PM01_WORK="$ARM" python -m pm01.tracker_support_panel \
+  --tracker "$RESEARCH/modes/five-point-60ms.pt" --policy "$ARM/controller/last.pt" \
+  --plan pm01/config/input_validation.json --split development \
+  --library "$WORK/data/validation.pkl" --bones /datasets/bones --workers 2 \
+  --measure-ankles --alternating-ankle-reconnect --ankle-support-memory \
+  --output "$RESULTS/support-student.json"
+```
+
+The [paired SDK trials](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-tracker-reconnect-20261224)
+use the same controller on each side of a comparison. Here the shared
+tracking interval is computed before and after enabling support memory.
+
+| Controller | Completed out of 90 | Gained / lost | Mean seconds | Arm RMSE (cm) | Ankle RMSE (cm) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Research | 68 → 69 | 3 / 2 | 7.948 → 8.172 | 4.24 → 4.34 | 5.99 → 5.58 |
+| Full-data student | 66 → 69 | 6 / 3 | 7.720 → 8.030 | 5.74 → 5.80 | 6.54 → 6.49 |
+
+All five losses occurred at 40 ms of command delay and exceeded the foot
+position error limit. Both controllers also had higher arm error. The
+estimator failed the retention and arm accuracy checks. This virtual
+tracker experiment used known validation subjects only.
 
 ### Checking an existing run without restarting it
 

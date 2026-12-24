@@ -1,4 +1,4 @@
-"""Run the validated full-data PM01 recipe in the current allocation and resume from disk."""
+"""Run the full-data PM01 recipe locally or with a synchronous runner for each training stage."""
 
 import argparse
 import csv
@@ -118,12 +118,23 @@ def student_decision(reports):
     return dict(checks=checks, recommend_ppo=all(all(row.values()) for row in checks.values()))
 
 
+def runner_digest(path):
+    path = Path(path)
+    require(
+        path.is_absolute() and path.is_file() and os.access(path, os.X_OK),
+        "Expected an absolute executable stage runner",
+    )
+    return digest(path)
+
+
 def plan(args):
     path = args.work / "pipeline.json"
     supplied = {k: getattr(args, k) for k in (*DEFAULTS, *PATHS) if getattr(args, k) is not None}
     for name in PATHS:
         if name in supplied:
             supplied[name] = str(supplied[name].resolve())
+    if args.stage_runner is not None:
+        supplied["stage_runner"] = str(args.stage_runner)
     if path.exists():
         options = read(path)["options"]
         require(
@@ -134,6 +145,10 @@ def plan(args):
             all(p.name == ".pipeline.lock" for p in args.work.iterdir()), "Start in an empty pipeline directory"
         )
         options = {**DEFAULTS, **supplied}
+        if "stage_runner" in options:
+            options["stage_runner_sha256"] = runner_digest(options["stage_runner"])
+    if "stage_runner" in options:
+        require(runner_digest(options["stage_runner"]) == options["stage_runner_sha256"], "Changed stage runner")
     require(
         all(options.get(k) for k in ("bones", "lafan", "smpl_dir")),
         "Supply --bones, --lafan and --smpl-dir on first use",
@@ -192,6 +207,7 @@ class Pipeline:
         self.root, self.options = root, options
         self.direct, self.student = root / "direct", root / "student"
         self.arm = root / "arm"
+        self.active = root / "runner-active.json"
         self.online = not options["no_wandb"]
         self.common = ["--workers", str(options["workers"]), "--project", options["project"]]
         if not self.online:
@@ -202,23 +218,37 @@ class Pipeline:
         for key in ("sdk", "description"):
             self.env["PM01_" + key.upper()] = options.get(key, str(self.direct / "sources" / key))
 
+    def pending(self, name):
+        # A trainer may have written its marker before Slurm accounted for its exit.
+        return self.active.exists() and read(self.active)["stage"] == name
+
     def command(self, name, module, args, **env):
         require(
             not self.sdk_only or module == "pm01.teacher_validation",
             f"Missing {name}. --sdk-only cannot train, copy weights or generate an export",
         )
+        argv = [sys.executable, "-u", "-m", module, *map(str, args)]
+        runner = self.options.get("stage_runner") if module == "pm01" else None
+        if runner:
+            require(runner_digest(runner) == self.options["stage_runner_sha256"], "Changed stage runner")
+            reconnect = self.active.exists()
+            record(self.active, dict(stage=name, argv=argv))
+            env.update(PM01_PIPELINE_WORK=str(self.root), PM01_STAGE_RECONNECT=str(int(reconnect)))
+            argv = [runner, name, *argv]
         log = self.root / "logs" / (name + ".log")
         log.parent.mkdir(exist_ok=True)
         print(f"Running {name}. Log in {log}", flush=True)
         with log.open("a") as output:
             subprocess.run(
-                [sys.executable, "-u", "-m", module, *map(str, args)],
+                argv,
                 check=True,
                 cwd=PACKAGE.parent,
                 env={**self.env, **env},
                 stdout=output,
                 stderr=subprocess.STDOUT,
             )
+        if runner:
+            self.active.unlink()
 
     def train(self, step, stage, until=None, distilled_only=False):
         o = self.options
@@ -275,7 +305,9 @@ class Pipeline:
     def prepare(self):
         if self.done("prepare"):
             return
-        if not (self.direct / "assets/sdk_drive.json").is_file() or not (self.direct / "prepared.json").is_file():
+        if self.pending("prepare") or not all(
+            (self.direct / file).is_file() for file in ("assets/sdk_drive.json", "prepared.json")
+        ):
             self.train("prepare", "prepare")
         prepared = read(self.direct / "prepared.json")
         require(
@@ -332,7 +364,7 @@ class Pipeline:
         target = self.options["teacher_target"]
         folder = self.direct / "teacher"
         marker = folder / stage_marker("teacher", end, target)
-        if not marker.exists():
+        if self.pending(name) or not marker.exists():
             self.train(name, "teacher", until=end)
         require(
             read(marker)["updates"] == end and digest(folder / "last.pt") == digest(folder / f"update-{end}.pt"),
@@ -399,7 +431,7 @@ class Pipeline:
             return previous["decision"]
         folder = self.student / "distill"
         marker = folder / "complete.json"
-        if not marker.exists():
+        if self.pending("distill") or not marker.exists():
             self.train("distill", "distill")
         require(
             read(marker)["updates"] == 8000 and digest(folder / "last.pt") == digest(folder / "update-8000.pt"),
@@ -443,7 +475,7 @@ class Pipeline:
         marker = folder / "complete.json"
         if ppo:
             if not self.done("finetune"):
-                if not marker.exists():
+                if self.pending("finetune") or not marker.exists():
                     self.train("finetune", "finetune")
                 require(read(marker)["updates"] == 6000, "Incomplete PPO")
                 self.receipt("finetune", [marker, folder / "last.pt"])
@@ -453,9 +485,9 @@ class Pipeline:
         if through == "finetune":
             return
         if not self.done("evaluate"):
-            if not (self.student / "modes/complete.json").is_file():
+            if self.pending("evaluate") or not (self.student / "modes/complete.json").is_file():
                 # Protect an existing SDK selection from automatic reevaluation on resume.
-                if (self.student / "evaluation/complete.json").exists():
+                if not self.pending("evaluate") and (self.student / "evaluation/complete.json").exists():
                     selection(self.student, distilled_only=not ppo)
                 self.train("evaluate", "evaluate", distilled_only=not ppo)
             if not (self.arm / "manifest.json").exists():
@@ -521,6 +553,11 @@ def main():
         p.add_argument("--" + key.replace("_", "-"), type=Path)
     for key in ("teacher_target", "teacher_end", "select_teacher", "workers"):
         p.add_argument("--" + key.replace("_", "-"), type=int)
+    p.add_argument(
+        "--stage-runner",
+        type=Path,
+        help="Absolute synchronous executable. Receives the stage name and Python argv",
+    )
     p.add_argument("--project")
     p.add_argument("--no-wandb", action="store_true", default=None)
     p.add_argument("--through", choices=STAGES, default="evaluate")
@@ -545,4 +582,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except subprocess.CalledProcessError as exc:
+        print(f"Stage failed with status {exc.returncode}. See the stage log.", file=sys.stderr)
+        raise SystemExit(exc.returncode if exc.returncode > 0 else 128 - exc.returncode) from None
