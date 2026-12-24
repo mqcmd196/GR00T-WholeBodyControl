@@ -83,6 +83,7 @@ def index(report, mode, subjects, plan_sha):
         and not report["missing_recordings"]
         and not report["smpl_forecast"]
         and not report["ankle_dropout"]
+        and "ankle_support_memory" not in report
         and bool(report.get("alternating_ankle_reconnect")) == (mode == "reconnect")
         and bool(report.get("pico_adaptive")) == (mode == "pico")
         and ("pico_forecast_sha256" in report) == (mode == "pico")

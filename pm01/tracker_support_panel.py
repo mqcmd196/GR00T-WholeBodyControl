@@ -73,6 +73,11 @@ def evaluate(row):
             else:
                 for side, start in enumerate((len(xyz) // 4, len(xyz) // 2)):
                     valid[start : start + 20, side] = False
+        effective = valid
+        if getattr(args, "ankle_support_memory", False):
+            from pm01.ankle_support_memory import infer_support
+
+            xyz, rotations, effective = infer_support(xyz, rotations, valid)
         replay_cls = ReferenceReplay
         options = {}
         if getattr(args, "recorded_channels", None):
@@ -85,7 +90,7 @@ def evaluate(row):
             tracker,
             xyz,
             rotations,
-            ankle_valid=valid,
+            ankle_valid=effective,
             hold_planted=getattr(args, "hold_planted_ankle", False),
             **options,
         )
@@ -106,6 +111,9 @@ def evaluate(row):
                 record_ankles=getattr(args, "measure_ankles", False),
             )
             physical_frames = len(result.pop("velocity_xy_m_s"))
+            if getattr(args, "ankle_support_memory", False):
+                filled = effective & ~valid
+                result["imputed_ankle_frames"] = filled[:physical_frames].sum(axis=0).tolist()
             if args.tracker and bilateral:
                 missing = ~valid.all(axis=1)
                 result["bilateral_missing_frames"] = int(missing[:physical_frames].sum())
@@ -135,6 +143,21 @@ def evaluate(row):
 
 def run(a):
     global args, actor, tracker, smpl, cfg, g, gnames, clamp, refs, pico_model
+    if getattr(a, "ankle_support_memory", False) and (
+        not a.tracker
+        or not getattr(a, "alternating_ankle_reconnect", False)
+        or any(
+            getattr(a, k, None)
+            for k in (
+                "three_point_fallback",
+                "hold_planted_ankle",
+                "recorded_channels",
+                "ankle_dropout",
+                "both_ankles_dropout",
+            )
+        )
+    ):
+        raise ValueError("Ankle support memory requires the alternating five-point outage alone")
     args = a
     pico_model = None
     if getattr(a, "pico_forecast", None):
@@ -219,6 +242,8 @@ def run(a):
         metadata["diagnostic_recorded_channels"] = a.recorded_channels
     if getattr(a, "measure_ankles", False):
         metadata["measure_ankles"] = True
+    if getattr(a, "ankle_support_memory", False):
+        metadata["ankle_support_memory"] = "g1-sole-v1"
     if getattr(a, "hold_planted_ankle", False):
         metadata["hold_planted_ankle"] = True
     partial = a.output.with_suffix(".partial.json")
@@ -302,6 +327,11 @@ if __name__ == "__main__":
         "--hold-planted-ankle",
         action="store_true",
         help="Hold only recently stationary ankles in world space during brief outages",
+    )
+    p.add_argument(
+        "--ankle-support-memory",
+        action="store_true",
+        help="Infer static G1 sole support in the alternating ankle reconnection probe",
     )
     a = p.parse_args()
     if a.smpl_source_policy and not a.smpl:

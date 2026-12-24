@@ -102,6 +102,7 @@ def test_protocol_and_matching():
         ("buffer_ms", 180),
         ("split", "confirmation"),
         ("diagnostic_recorded_channels", "full"),
+        ("ankle_support_memory", "g1-sole-v1"),
         ("plan_sha256", "other"),
     ]:
         with pytest.raises(ValueError, match="protocol"):
