@@ -1130,12 +1130,18 @@ class MotionLibBase:
         except Exception as e:  # noqa: BLE001
             logger.warning(f"Could not increase file descriptor limit: {e}")
 
-        manager = mp.Manager()
-        queue = manager.Queue()
         num_jobs = min(min(mp.cpu_count(), 32), len(motion_data_list))  # noqa: PLW3301
 
         if num_jobs <= 8 or not self.multi_thread or len(motion_data_list) <= 128:
             num_jobs = 1
+
+        # Single-job loads run inline. Starting a manager for an unused
+        # queue can exceed the Unix socket path limit in deep workspaces.
+        if num_jobs > 1:
+            manager = mp.Manager()
+            queue = manager.Queue()
+        else:
+            queue = None
 
         logger.info(f"Loading motions with {num_jobs} jobs...")
         self.res_non_nav_dataset = {}
