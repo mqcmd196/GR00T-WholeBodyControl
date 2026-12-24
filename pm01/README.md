@@ -38,6 +38,19 @@ python -m pm01.pipeline --work /scratch/pm01-slurm \
   --smpl-dir data/smpl_filtered --workers 2
 ```
 
+The [shared workspace preset](slurm_workspace.sh) fills in the local paths
+and loads the site's trusted `slurm/env.sh`. It expects the checkout and the
+existing dataset and asset caches under the same workspace root. Set
+`PM01_SITE_ROOT` to use a different root with the same directory layout.
+The first command checks the public weights, planner, SDK, source revisions
+and sample inputs without submitting jobs. The second starts or resumes the
+full pipeline. Leave the CPU session running.
+
+```bash
+./pm01/slurm_workspace.sh --check
+./pm01/slurm_workspace.sh --work /scratch/pm01-slurm
+```
+
 The [example runner](slurm_stage.py) requests one GB200, 32 CPUs and at
 most ten hours per stage on the `gpu` partition. It submits preparation,
 each teacher segment, distillation, optional PPO and the final input
