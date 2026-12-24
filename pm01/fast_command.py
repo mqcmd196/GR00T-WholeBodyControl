@@ -1,14 +1,14 @@
 """Benchmark straight running from native references or independently varied official standing poses."""
 
 import argparse
-import tempfile
 from pathlib import Path
+import tempfile
 
 import mujoco
 import numpy as np
-import torch
 from omegaconf import OmegaConf
 from scipy.spatial.transform import Rotation
+import torch
 
 from pm01.evaluate import (
     OfficialStand,
@@ -50,7 +50,7 @@ class VariedStandingStart(OfficialStand):
         return d
 
 
-def score(sdk, cfg, actor, ref, effective, entry):
+def score(sdk, cfg, actor, ref, effective, entry, *, record_velocity=False):
     result = simulate(
         sdk,
         cfg,
@@ -61,7 +61,9 @@ def score(sdk, cfg, actor, ref, effective, entry):
         record_flight=True,
         flight_start=150 + entry,
     )
-    speed = np.asarray(result.pop("velocity_xy_m_s"))[150 + entry : 450 + entry, 0]
+    speed = np.asarray(result["velocity_xy_m_s"])[150 + entry : 450 + entry, 0]
+    if not record_velocity:
+        del result["velocity_xy_m_s"]
     med, low = np.quantile(speed, [0.5, 0.1]) if len(speed) == 300 else (None, None)
     result.update(
         median_mps=med,
@@ -71,7 +73,7 @@ def score(sdk, cfg, actor, ref, effective, entry):
     return result
 
 
-def run(a):
+def run(a, *, record_velocity=False):
     torch.set_num_threads(1)
     cfg = settings()
     sdk = SDKWalk(cfg)
@@ -134,7 +136,9 @@ def run(a):
                                     failure=source_failure,
                                 )
                             else:
-                                result = score(sdk, cfg, actor, ref, effective, entry)
+                                result = score(
+                                    sdk, cfg, actor, ref, effective, entry, record_velocity=record_velocity
+                                )
                             prior_outputs[effective] = result
                         cases.append(
                             dict(
