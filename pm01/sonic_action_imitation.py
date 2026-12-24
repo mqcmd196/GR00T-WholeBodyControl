@@ -34,6 +34,7 @@ def train_rollout(
     teacher_contact=False,
     group_ids=None,
     group_mass=None,
+    observe_action=None,
 ):
     """Keep the controller fixed for each episode, and label every training state."""
     if not 0 <= teacher_probability <= 1 or steps < 1 or minibatch_size < 1:
@@ -59,11 +60,15 @@ def train_rollout(
             if teacher_pelvis:
                 from pm01.direct_teacher_observations import measured_pelvis_vertical
 
-                teacher_state = dict(state, measured_pelvis_vertical=measured_pelvis_vertical(env.env).unsqueeze(1))
+                teacher_state = dict(
+                    state, measured_pelvis_vertical=measured_pelvis_vertical(env.env).unsqueeze(1)
+                )
             if teacher_contact:
                 from pm01.floor_contact_state import measured_contact_loads
 
-                teacher_state = dict(teacher_state, measured_contact_loads=measured_contact_loads(env.env).unsqueeze(1))
+                teacher_state = dict(
+                    teacher_state, measured_contact_loads=measured_contact_loads(env.env).unsqueeze(1)
+                )
             target = teacher(teacher_state).squeeze(1)
             prediction = student(state).squeeze(1)
             if target.shape != prediction.shape or target.shape != (len(teacher_envs), 24):
@@ -80,6 +85,8 @@ def train_rollout(
                 if current.shape != teacher_envs.shape:
                     raise ValueError("Expected one group for each active environment")
                 groups.append(current.detach().clone())
+            if observe_action is not None:
+                observe_action()
             raw_obs, _, terminated, truncated, _ = env.env.step(actions)
             obs = env.process_raw_obs(raw_obs, pack_tokenizer is None)
             done = terminated | truncated

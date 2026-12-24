@@ -2,6 +2,96 @@
 
 Start from the released G1 weights, original BONES and LAFAN1 recordings, and the official 24-joint EDU model. A single command prepares PM01 references, trains a direct-reference teacher, distills it into SONIC, fine-tunes the decoder with PPO, selects a controller on validation subjects, and exports it. With `--features all` it also fits SMPL, teleop and causal three-tracker input encoders and exercises the released motion planner in the official serial MuJoCo model.
 
+See [the optional standing-start comparison](STAND_ENTRY.md) for a separate paired experiment on a saved student.
+
+## Resumable full-data pipeline
+
+Use this entry point to reproduce the segmented full-data experiment from
+the [original inputs](#environment-and-data). It prepares the references,
+trains the teacher in 12,000-update segments, checks each segment in the
+SDK, copies the chosen teacher into a separate student directory, distills,
+decides whether to run PPO, then evaluates and exports the controller. It
+also fits and evaluates SMPL, VR, three- and five-point reference estimation
+and the virtual PICO forecast, and checks the G1 planner. W&B is enabled
+by default. No PM01 job IDs or earlier PM01 weights are required.
+
+```bash
+python -m pm01.pipeline --work /scratch/pm01-reproduction \
+  --bones /datasets/bones --lafan /datasets/lafan1.zip \
+  --smpl-dir data/smpl_filtered --workers 2
+```
+
+This runs in the current allocation. It does not submit or extend jobs.
+The measured full run required several allocations. For a short allocation
+use the following sequence instead, with one training invocation per GPU
+allocation. Run the SDK checks on CPU after each corresponding job exits.
+Continue to 36,000 only after the 24,000 checks pass.
+
+```bash
+DIR=/scratch/pm01-reproduction
+python -m pm01.pipeline --work "$DIR" --bones /datasets/bones \
+  --lafan /datasets/lafan1.zip --smpl-dir data/smpl_filtered --workers 2 \
+  --through teacher --teacher-until 12000 --pause-before-sdk
+python -m pm01.pipeline --work "$DIR" --through teacher --teacher-until 12000 --sdk-only
+
+python -m pm01.pipeline --work "$DIR" --through teacher --teacher-until 24000 --pause-before-sdk
+python -m pm01.pipeline --work "$DIR" --through teacher --teacher-until 24000 --sdk-only
+
+python -m pm01.pipeline --work "$DIR" --through teacher --teacher-until 36000 --pause-before-sdk
+python -m pm01.pipeline --work "$DIR" --through teacher --teacher-until 36000 --sdk-only
+
+python -m pm01.pipeline --work "$DIR" --through distill --pause-before-sdk
+python -m pm01.pipeline --work "$DIR" --through distill --sdk-only
+python -m pm01.pipeline --work "$DIR" --through finetune
+python -m pm01.pipeline --work "$DIR"
+```
+
+The first command records the original paths, options and source hashes in
+`pipeline.json`. It accepts local `--checkpoint`, `--sdk`, `--description`,
+`--gmr-source` and `--planner` paths. Resume with the same checkout and
+`--work`. Use the same stopping flags to finish just the interrupted step.
+The driver checks saved files, reuses completed stages and individual SDK
+reports, and refuses changed settings or inconsistent results. The original
+simulator trajectory is discarded when resuming from a training checkpoint.
+`--sdk-only` permits SDK scoring and checks of existing results. Missing
+training, selection or export artifacts cause an error in that mode.
+
+### Decisions and outputs
+
+* The defaults are `--teacher-target 48000`, `--teacher-end 36000` and
+  `--select-teacher 30000`. The target sets the training schedule, the end
+  bounds the number of updates, and the selected checkpoint supplies the
+  student. Set all three on first use to change them. End and target must
+  be 12,000-update boundaries up to 48,000. The driver scores every 4,000
+  updates in the first segment and every 2,000 after that.
+* To start a further teacher segment, overall completion and mean time must
+  rise at the three decision points. The first segment uses 4k, 8k and 12k
+  and keeps the 8k walking and 40 ms walking counts at 12k. Later segments
+  use their start, midpoint and end. Both later points must retain the
+  initial walking counts, and the end must retain the initial BONES and
+  LAFAN daily counts. A failed continuation check stops additional teacher
+  training. At the planned end, the driver uses the preselected checkpoint
+  for distillation independently of the decision on further teacher updates.
+* Student-only SDK reports cover 1,200, 4,000, 6,400, 7,200 and 8,000 updates.
+  Both final reports must exceed 376/612 completions and 7.715686274509804 s
+  mean survival, with at least 44/96 walks, 13/32 walks at 40 ms, 16/84
+  daily and 316/432 BONES trials. Passing enables 6,000 additional PPO
+  updates and paired SDK selection. Otherwise the driver skips PPO and
+  integrates the 8,000-update student with its standalone report.
+* See `logs/` for stage logs, `direct/` for original teacher training,
+  `student/` for the selected teacher, SONIC and input models, `reports/`
+  for the individual SDK trials, `receipts/` for checks and decisions
+  and `arm/` for the exported arm-feedback bundle. The final check is
+  `receipts/evaluate.json`. Replay of the 20 saved SDK panels reproduced
+  both teacher continuation decisions, the stop at 36k and the PPO skip.
+  The measurements below come from the earlier segmented commands. A fresh
+  end-to-end GPU run of this wrapper remains unverified.
+
+The optional native speed teacher, explicit knee and get-up controllers,
+jump corrections and the research bundle's 60 ms tracker weights use
+separate procedures. The existing fixed-length command below remains
+available for training through all stages without these validation decisions.
+
 ## One command from public inputs
 
 Follow [Environment and data](#environment-and-data) first. Install the MNN runtime for the optional speed teacher. Run from the checkout root in an allocated Isaac training environment with W&B configured. Use a fresh work directory and an unused bundle path.
