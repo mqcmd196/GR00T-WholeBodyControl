@@ -1,8 +1,11 @@
 """Exercise actual child-process boundaries with fake runners and a private fake Slurm PATH."""
 
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import json
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -132,6 +135,7 @@ if prog == 'sbatch':
 elif prog == 'scontrol':
     assert job['id'] == '54321'
     if args[0] == 'show':
+        if os.getenv('PURGED'): raise SystemExit(1)
         print('JobId=54321 JobName=' + job['name'], 'JobState=PENDING Reason=JobHeldUser',
               'TimeLimit=10:00:00 Requeue=0 TresPerJob=gres/gpu:nvidia_gb200:1')
     elif args == ['release','54321']:
@@ -139,7 +143,7 @@ elif prog == 'scontrol':
     else:
         raise RuntimeError(args)
 elif prog == 'sacct':
-    assert job['released']
+    assert job['released'] or (os.getenv('PURGED') and job['release_requested'])
     print('54321|' + job['name'] + '|' + os.getenv('FAKE_STATE','COMPLETED|0:0') + '|45')
 """
     for cmd in ("sbatch", "scontrol", "sacct"):
@@ -206,3 +210,33 @@ def test_spooled_script_runs_one_argv_directly(run, monkeypatch):
     )
     assert p.returncode == 23
     assert p.stdout.strip() == "2000 one argument; $HOME"
+
+
+def test_driver_rejoins_an_existing_runner_without_another_submission(cluster, monkeypatch):
+    work, invoke = cluster
+    assert invoke().returncode == 0
+    before = (work / "calls").read_text()
+    monkeypatch.setenv("PM01_STAGE_RECONNECT", "1")
+    with ThreadPoolExecutor(1) as pool:
+        with (work / "slurm/.lock").open("a") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            waiting = pool.submit(invoke)
+            time.sleep(0.25)
+            assert not waiting.done()
+        assert waiting.result(timeout=5).returncode == 0
+    assert before == (work / "calls").read_text()
+
+
+def test_reconnect_after_release_survives_purged_controller_record(cluster, monkeypatch):
+    work, invoke = cluster
+    assert invoke().returncode == 0
+    path = work / "slurm/teacher-12000.json"
+    data = pipeline.read(path)
+    data["released"] = False
+    data.pop("returncode")
+    path.write_text(json.dumps(data))
+    monkeypatch.setenv("PM01_STAGE_RECONNECT", "1")
+    monkeypatch.setenv("PURGED", "1")
+    assert invoke().returncode == 0
+    calls = [json.loads(line)[0] for line in (work / "calls").read_text().splitlines()]
+    assert calls == ["sbatch", "scontrol", "scontrol", "sacct", "scontrol", "sacct"]

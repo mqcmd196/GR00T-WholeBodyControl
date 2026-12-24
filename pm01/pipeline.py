@@ -1,15 +1,19 @@
 """Run the full-data PM01 recipe locally or with a synchronous runner for each training stage."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
+import zipfile
 
 from pm01.teacher_segments import stage_marker
 from pm01.verify_recipe import readback, require, selection, verify
@@ -118,6 +122,172 @@ def student_decision(reports):
     return dict(checks=checks, recommend_ppo=all(all(row.values()) for row in checks.values()))
 
 
+def runtime_paths(repo):
+    """Only tracked executable inputs. Retain the G1 FK model, omit unrelated robot datasets."""
+    names = subprocess.check_output(["git", "-C", repo, "ls-files", "-z", "--", "pm01", "gear_sonic"])
+    for name in names.decode().split("\0"):
+        if not name or name.endswith(".md") or "tests" in Path(name).parts:
+            continue
+        if name.startswith(("gear_sonic/data/robots/", "gear_sonic/data/robot_model/")):
+            continue
+        yield name
+
+
+def input_hashes(options, config, *, modes):
+    """The trainer checks the release and each original CSV/BVH. Pin the additional shared inputs."""
+    files = []
+    if options.get("sdk"):
+        files.extend(Path(options["sdk"]) / name for name in read(config / "sdk-blobs.json"))
+    if options.get("description"):
+        edu = Path(options["description"]) / "pm01_edu"
+        files.append(edu / "urdf/serial_pm01_edu.urdf")
+        files.extend(sorted((edu / "meshes").glob("*.obj")))
+    if modes:
+        with (config / "motions.tsv").open() as stream:
+            for row in csv.DictReader(stream, delimiter="\t"):
+                if row["split"] in ("train", "validation") and row["source"].endswith(".csv"):
+                    files.append(Path(options["smpl_dir"]) / (row["key"] + ".pkl"))
+
+    # An absent paired recording also affects the panel and must stay absent.
+    def get(path):
+        return str(path), digest(path) if path.is_file() else None
+
+    with ThreadPoolExecutor(4) as pool:
+        return dict(pool.map(get, files))
+
+
+def check_inputs(snapshot, *, modes=False):
+    manifest = read(snapshot / "manifest.json")
+    expected = manifest["inputs"] if modes else manifest["physics"]
+    config = snapshot / "pm01/config"
+    require(input_hashes(manifest["paths"], config, modes=modes) == expected, "Changed shared pipeline inputs")
+    if modes:
+        # The paired-input jobs read the original BONES files again, long after preparation.
+        def check(row):
+            path = Path(manifest["paths"]["bones"]) / row["source"]
+            require(digest(path) == row["sha256"], f"Changed BONES input: {path}")
+
+        with (config / "motions.tsv").open() as stream, ThreadPoolExecutor(4) as pool:
+            rows = csv.DictReader(stream, delimiter="\t")
+            list(
+                pool.map(
+                    check,
+                    (r for r in rows if r["split"] in ("train", "validation") and r["source"].endswith(".csv")),
+                )
+            )
+
+
+def check_lafan(archive, catalog):
+    """Verify original BVHs, including warm-up sources for prepared standing entries."""
+    with catalog.open() as stream:
+        rows = csv.DictReader(stream, delimiter="\t")
+        expected = {
+            r["source"]: r["sha256"]
+            for r in rows
+            if r["split"] in ("source", "train", "validation") and r["source"].endswith(".bvh")
+        }
+    with zipfile.ZipFile(archive) as data:
+        for name, fingerprint in expected.items():
+            with data.open(name) as motion:
+                require(hashlib.file_digest(motion, "sha256").hexdigest() == fingerprint, f"Changed BVH: {name}")
+    return len(expected)
+
+
+def freeze(repo, snapshot, paths):
+    """Publish an isolated runnable checkout atomically under the driver's exclusive lock."""
+    if not (repo / ".git").exists():
+        raise ValueError("The bundled Slurm runner requires a Git checkout")
+    with TemporaryDirectory(dir=snapshot.parent, prefix=".pm01-source-") as tmp:
+        root = Path(tmp)
+
+        def copy(name):
+            src, dest = repo / name, root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+            return name, digest(dest)
+
+        with ThreadPoolExecutor(4) as pool:
+            hashes = dict(pool.map(copy, runtime_paths(repo)))
+            require(
+                hashes and all(pool.map(lambda k: digest(repo / k) == hashes[k], hashes)),
+                "Source changed while copying the Slurm checkout",
+            )
+        config = root / "pm01/config"
+        inputs = input_hashes(paths, config, modes=True)
+        physics = input_hashes(paths, config, modes=False)
+        require(all(sha and inputs.get(k) == sha for k, sha in physics.items()), "Invalid physics inputs")
+        record(root / "manifest.json", dict(files=hashes, paths=paths, inputs=inputs, physics=physics))
+        root.rename(snapshot)
+
+
+def verify_checkout(snapshot, files):
+    with ThreadPoolExecutor(4) as pool:
+        require(all(pool.map(lambda k: digest(snapshot / k) == files[k], files)), "Changed Slurm checkout")
+
+
+def new_work(work):
+    # Ignore a private incomplete copy from a killed driver. Never publish or delete it.
+    for path in work.iterdir():
+        if path.name == ".pipeline.lock" or path == PACKAGE.parent == work / "checkout":
+            continue
+        if path.name.startswith(".pm01-source-") and path.is_dir() and not path.is_symlink():
+            continue
+        raise ValueError("Start in an empty pipeline directory")
+
+
+def use_snapshot(args):
+    """Start the bundled runner and all local Python steps from the same pinned code."""
+    snapshot = args.work / "checkout"
+    plan_file = args.work / "pipeline.json"
+    bundled = PACKAGE / "slurm_stage.py"
+    runner = snapshot / "pm01/slurm_stage.py"
+    if plan_file.exists() and "snapshot_sha256" not in read(plan_file):
+        return  # Earlier workspaces have their own recorded source checks.
+    if args.stage_runner and args.stage_runner.is_absolute() and args.stage_runner.resolve() == bundled:
+        args.stage_runner = bundled
+    if not snapshot.exists():
+        require(not plan_file.exists(), "Missing frozen Slurm checkout")
+        if args.stage_runner != bundled:
+            return
+        new_work(args.work)
+        paths = {k: str(getattr(args, k).resolve()) for k in PATHS if getattr(args, k)}
+        require({"bones", "lafan", "smpl_dir"} <= paths.keys(), "Supply the original inputs on first use")
+        print(f"Freezing Slurm sources and input hashes in {snapshot}", flush=True)
+        freeze(PACKAGE.parent, snapshot, paths)
+    require(args.stage_runner in (None, bundled, runner), "Resume options differ from the recorded plan")
+    args.stage_runner = runner
+    manifest = snapshot / "manifest.json"
+    if plan_file.exists():
+        require(digest(manifest) == read(plan_file)["snapshot_sha256"], "Changed Slurm source manifest")
+    frozen = read(manifest)
+    for key, value in frozen["paths"].items():
+        if getattr(args, key) is None:
+            setattr(args, key, Path(value))
+    require(
+        {k: str(getattr(args, k).resolve()) for k in PATHS if getattr(args, k)} == frozen["paths"],
+        "Resume options differ from the recorded plan",
+    )
+    verify_checkout(snapshot, frozen["files"])
+    if PACKAGE.parent == snapshot:
+        return
+    env = os.environ.copy()
+    paths = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p and Path(p).resolve() != PACKAGE.parent]
+    env.update(PYTHONPATH=os.pathsep.join([str(snapshot), *paths]), PYTHONDONTWRITEBYTECODE="1")
+    # -P keeps the live repository out of sys.path while preserving relative CLI paths.
+    command = [
+        sys.executable,
+        "-B",
+        "-P",
+        "-u",
+        "-m",
+        "pm01.pipeline",
+        *sys.argv[1:],
+        "--stage-runner",
+        str(runner),
+    ]
+    os.execve(sys.executable, command, env)
+
+
 def runner_digest(path):
     path = Path(path)
     require(
@@ -141,9 +311,7 @@ def plan(args):
             all(options.get(k) == v for k, v in supplied.items()), "Resume options differ from the recorded plan"
         )
     else:
-        require(
-            all(p.name == ".pipeline.lock" for p in args.work.iterdir()), "Start in an empty pipeline directory"
-        )
+        new_work(args.work)
         options = {**DEFAULTS, **supplied}
         if "stage_runner" in options:
             options["stage_runner_sha256"] = runner_digest(options["stage_runner"])
@@ -185,7 +353,10 @@ def plan(args):
         "config/training.yaml",
         "config/student.yaml",
     ]
-    record(path, dict(options=options, source_sha256={f: digest(PACKAGE / f) for f in files}))
+    provenance = dict(options=options, source_sha256={f: digest(PACKAGE / f) for f in files})
+    if PACKAGE.parent == args.work / "checkout":
+        provenance["snapshot_sha256"] = digest(PACKAGE.parent / "manifest.json")
+    record(path, provenance)
     return options
 
 
@@ -204,6 +375,9 @@ def remote(check):
 class Pipeline:
     def __init__(self, root, options, *, sdk_only=False):
         self.sdk_only = sdk_only
+        self.frozen = PACKAGE.parent == root / "checkout"
+        if self.frozen:
+            self.manifest_hash = read(root / "pipeline.json")["snapshot_sha256"]
         self.root, self.options = root, options
         self.direct, self.student = root / "direct", root / "student"
         self.arm = root / "arm"
@@ -234,6 +408,8 @@ class Pipeline:
             reconnect = self.active.exists()
             record(self.active, dict(stage=name, argv=argv))
             env.update(PM01_PIPELINE_WORK=str(self.root), PM01_STAGE_RECONNECT=str(int(reconnect)))
+            if self.frozen:
+                env.update(PM01_CHECKOUT_SHA256=self.manifest_hash, PM01_CHECKOUT_STAGE=name)
             argv = [runner, name, *argv]
         log = self.root / "logs" / (name + ".log")
         log.parent.mkdir(exist_ok=True)
@@ -247,6 +423,12 @@ class Pipeline:
                 stdout=output,
                 stderr=subprocess.STDOUT,
             )
+        if self.frozen and runner:
+            require(
+                digest(PACKAGE.parent / "manifest.json") == self.manifest_hash, "Changed Slurm source manifest"
+            )
+            verify_checkout(PACKAGE.parent, read(PACKAGE.parent / "manifest.json")["files"])
+            check_inputs(PACKAGE.parent, modes=name == "evaluate")
         if runner:
             self.active.unlink()
 
@@ -321,6 +503,8 @@ class Pipeline:
         )
 
     def reports(self, stage, steps):
+        if self.frozen:
+            check_inputs(PACKAGE.parent)
         student = stage == "distill"
         work = self.student if student else self.direct
         folder = self.root / "reports" / stage
@@ -564,6 +748,11 @@ def main():
     p.add_argument("--teacher-until", type=int)
     switch = p.add_mutually_exclusive_group()
     switch.add_argument(
+        "--plan-only",
+        action="store_true",
+        help="Record or verify the plan and exit before submitting any stage. Check raw inputs for bundled Slurm.",
+    )
+    switch.add_argument(
         "--pause-before-sdk",
         action="store_true",
         help="Return after the requested teacher or distillation training boundary",
@@ -577,7 +766,15 @@ def main():
     os.environ["PM01_WORK"] = str(args.work / "student")
     with (args.work / ".pipeline.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        use_snapshot(args)
         pipeline = Pipeline(args.work, plan(args), sdk_only=args.sdk_only)
+        if args.plan_only:
+            if pipeline.frozen:
+                check_inputs(PACKAGE.parent, modes=True)
+                count = check_lafan(pipeline.options["lafan"], CONFIG / "motions.tsv")
+                print(f"Checked the Slurm checkout, shared inputs, BONES and {count} LAFAN recordings.")
+            print(f"Plan saved in {args.work / 'pipeline.json'}. No jobs submitted.")
+            return
         pipeline.run(args)
 
 

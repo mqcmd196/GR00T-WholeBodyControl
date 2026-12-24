@@ -23,7 +23,7 @@ def save(path, data):
     tmp.replace(path)
 
 
-def wait(path, job):
+def wait(path, job, *, terminal_only=False):
     """Use the accounting record for this allocation. An empty queue alone is inconclusive."""
     missing = 0
     while "returncode" not in job:
@@ -39,6 +39,8 @@ def wait(path, job):
             raise RuntimeError(f"Slurm identity mismatch for {path}")
         state = status.split()[0]
         if state in {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "STAGE_OUT", "SUSPENDED", "SIGNALING"}:
+            if terminal_only:
+                raise RuntimeError(f"Unconfirmed release of job {number}. Check Slurm before resuming")
             missing = 0
             time.sleep(20)
             continue
@@ -100,8 +102,14 @@ def run(path, stage, argv):
         save(path, job)
     number = job["id"]
     print(f"Checking {stage} job {number}. Record in {path}", flush=True)
-    if not job["released"]:
-        fields = command("scontrol", "show", "job", "-o", number).split()
+    if not job["released"] and "returncode" not in job:
+        try:
+            fields = command("scontrol", "show", "job", "-o", number).split()
+        except subprocess.CalledProcessError:
+            # The driver may have died after release and outlived Slurm's controller cache.
+            if not job.get("release_requested"):
+                raise
+            return wait(path, job, terminal_only=True)
         expected = {
             f"JobId={number}",
             f"JobName={job['name']}",
@@ -126,13 +134,27 @@ def main():
     stage, *argv = sys.argv[1:]
     if stage == "--execute":
         # Slurm runs its spooled copy of this file with the original argument vector.
+        if expected := os.environ.get("PM01_CHECKOUT_SHA256"):
+            snapshot = Path(os.environ["PM01_PIPELINE_WORK"]) / "checkout"
+            if (
+                Path.cwd() != snapshot
+                or hashlib.sha256((snapshot / "manifest.json").read_bytes()).hexdigest() != expected
+            ):
+                raise RuntimeError("Wrong Slurm checkout or manifest")
+            sys.path.insert(0, str(snapshot))
+            from pm01.pipeline import check_inputs, read, verify_checkout
+
+            verify_checkout(snapshot, read(snapshot / "manifest.json")["files"])
+            check_inputs(snapshot, modes=os.environ["PM01_CHECKOUT_STAGE"] == "evaluate")
         os.execv(argv[0], argv)
     if not re.fullmatch(r"prepare|teacher-(12000|24000|36000|48000)|distill|finetune|evaluate", stage):
         raise ValueError(f"Unknown stage {stage}")
     folder = Path(os.environ["PM01_PIPELINE_WORK"]) / "slurm"
     folder.mkdir(exist_ok=True)
     with (folder / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # A previous runner can outlive its driver. Rejoin after it records the result.
+        reconnect = os.environ.get("PM01_STAGE_RECONNECT") == "1"
+        fcntl.flock(lock, fcntl.LOCK_EX if reconnect else fcntl.LOCK_EX | fcntl.LOCK_NB)
         return run(folder / f"{stage}.json", stage, argv)
 
 

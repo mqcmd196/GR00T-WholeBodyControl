@@ -6,7 +6,7 @@ checkout=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 site=$(cd "${PM01_SITE_ROOT:-$checkout/..}" && pwd)
 case "${1:-}" in
     --check) [[ $# == 1 ]] || exit 2 ;;
-    --work) [[ $# == 2 && -n "$2" ]] || exit 2
+    --work|--plan-only) [[ $# == 2 && -n "$2" ]] || exit 2
             dest=$(realpath -m -- "$2") ;;
     *) printf 'Use %s --check or %s --work DIRECTORY\n' "$0" "$0"; exit 2 ;;
 esac
@@ -16,6 +16,10 @@ if [[ ! -r "$site/slurm/env.sh" ]]; then
 fi
 source "$site/slurm/env.sh"
 set -u
+# A restarted CPU driver and its preflight must use the same code as a queued worker.
+if [[ "$1" != --check && -f "$dest/checkout/manifest.json" && -f "$dest/pipeline.json" ]]; then
+    checkout="$dest/checkout"
+fi
 cd "$checkout"
 export PYTHONPATH="$PWD:$site/pm01-clean-validation/ort" PYTHONDONTWRITEBYTECODE=1
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 HYDRA_FULL_ERROR=1 PYTHONFAULTHANDLER=1
@@ -72,6 +76,8 @@ if [[ "$1" == --check ]]; then
     printf 'No jobs submitted. Checkout %s\n' "$(git rev-parse HEAD)"
     exit 0
 fi
-exec python -B -u -m pm01.pipeline --work "$dest" --stage-runner "$runner" \
+extra=()
+if [[ "$1" == --plan-only ]]; then extra+=(--plan-only); fi
+exec python -B -u -m pm01.pipeline --work "$dest" --stage-runner "$runner" "${extra[@]}" \
     --bones "$bones" --lafan "$lafan" --smpl-dir "$smpl" --sdk "$sdk" \
     --description "$description" --gmr-source "$gmr" --checkpoint "$g1" --planner "$planner" --workers 2

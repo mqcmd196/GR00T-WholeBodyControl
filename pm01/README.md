@@ -43,13 +43,25 @@ and loads the site's trusted `slurm/env.sh`. It expects the checkout and the
 existing dataset and asset caches under the same workspace root. Set
 `PM01_SITE_ROOT` to use a different root with the same directory layout.
 The first command checks the public weights, planner, SDK, source revisions
-and sample inputs without submitting jobs. The second starts or resumes the
-full pipeline. Leave the CPU session running.
+and sample inputs. The optional second command freezes a plan in an empty
+directory and verifies the full input inventory. Neither submits a job.
+The third starts or resumes training. Leave the CPU session running for it.
 
 ```bash
 ./pm01/slurm_workspace.sh --check
+./pm01/slurm_workspace.sh --plan-only /scratch/pm01-slurm
 ./pm01/slurm_workspace.sh --work /scratch/pm01-slurm
 ```
+
+On first use, the bundled Slurm runner snapshots the tracked runtime files
+from the working tree into `checkout/`. The driver and worker use that copy
+even if the original branch changes. Keep the work directory private and
+the snapshot intact. Original datasets stay at their shared paths. The plan
+pins the local SDK and robot assets and the presence and hashes of paired
+SMPL files. With the bundled runner, `--plan-only` also reads every required
+BONES CSV and LAFAN BVH against the catalog, including the warm-up sources.
+Repeat it on the same directory to check for changes without starting work.
+Use a new directory to run a different version.
 
 The [example runner](slurm_stage.py) requests one GB200, 32 CPUs and at
 most ten hours per stage on the `gpu` partition. It submits preparation,
@@ -60,9 +72,12 @@ successful accounting record. Standalone SDK checks, checkpoint selection
 and verification stay on the CPU host. See `slurm/` for job records and
 output. The example has been tested with simulated Slurm commands.
 
-Resume an interrupted driver with `python -m pm01.pipeline --work /scratch/pm01-slurm`.
-The plan pins the runner's absolute path and SHA256. The example reconnects
-to the recorded job. A failed or unconfirmed submission stops the pipeline
+Resume with the same preset or `python -m pm01.pipeline --work /scratch/pm01-slurm`.
+The plan pins the runner's absolute path and SHA256. The driver waits for
+any surviving runner and reconnects to the recorded job. If Slurm has
+already removed it from the controller cache, a matching terminal accounting
+record can confirm a previously requested release.
+A failed or unconfirmed submission stops the pipeline
 without a retry. Check the stage log, the job record and Slurm before
 attempting recovery. Site accounting and project quotas are managed externally.
 
@@ -140,8 +155,11 @@ training, selection or export artifacts cause an error in that mode.
   saved 8k student with and without arm correction from archived SDK results,
   with zero maximum difference from either original export across 64 inputs
   and all 24 outputs per input.
-  The measurements below come from the earlier segmented commands. A fresh
-  end-to-end GPU run of this wrapper remains unverified.
+  An empty-directory Slurm preflight and its restart produced identical
+  plan and checkout hashes with the real inputs, including 42 LAFAN
+  recordings and 5,961 SMPL paths (three absent). The training measurements
+  come from the earlier segmented commands. A fresh end-to-end GPU run of
+  this wrapper remains unverified.
 
 The optional native speed teacher, explicit knee and get-up controllers,
 jump corrections and the research bundle's 60 ms tracker weights use
