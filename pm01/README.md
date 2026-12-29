@@ -1,8 +1,8 @@
 # EngineAI PM01 EDU in simulation
 
-Start from the released G1 weights, original BONES and LAFAN1 recordings, and the official 24-joint EDU model. A single command prepares PM01 references, trains a direct-reference teacher, distills it into SONIC, fine-tunes the decoder with PPO, selects a controller on validation subjects, and exports it. With `--features all` it also fits SMPL, teleop and causal three-tracker input encoders and exercises the released motion planner in the official serial MuJoCo model.
+Start from the released G1 weights, original BONES and LAFAN1 recordings, and the official 24-joint EDU model. The full-data pipeline prepares PM01 references, trains a direct-reference teacher, distills it into SONIC and checks whether the student qualifies for decoder PPO. It evaluates and exports the resulting controller with SMPL, teleop, tracker estimators, virtual PICO and the released motion planner in the official serial MuJoCo model.
 
-See [the optional standing-start comparison](STAND_ENTRY.md) for a separate paired experiment on a saved student.
+See the [December 29 integration check](INTEGRATION.md) for the current demo choice, reproduction status and separate controllers. The [input checks](INPUT_STATUS.md) compare matched SMPL, VR and PICO trials. The [standing-start comparison](STAND_ENTRY.md) covers a separate paired experiment on a saved student.
 
 ## Resumable full-data pipeline
 
@@ -53,6 +53,7 @@ The third starts or resumes training. Leave the CPU session running for it.
 ./pm01/slurm_workspace.sh --work /scratch/pm01-slurm
 ```
 
+Run `git lfs pull` in the source checkout to materialize the G1 meshes.
 On first use, the bundled Slurm runner snapshots the tracked runtime files
 from the working tree into `checkout/`. The driver and worker use that copy
 even if the original branch changes. Keep the work directory private and
@@ -73,7 +74,7 @@ integration sequentially. Each job is submitted on hold with requeue
 disabled. The runner records the job ID before release and waits for a
 successful accounting record. Standalone SDK checks, checkpoint selection
 and verification stay on the CPU host. See `slurm/` for job records and
-output. The example has been tested with simulated Slurm commands.
+output. The [integration check](INTEGRATION.md) tracks real Slurm execution separately from scheduler tests.
 
 Resume with the same preset or `python -m pm01.pipeline --work /scratch/pm01-slurm`.
 The plan pins the runner's absolute path and SHA256. The driver waits for
@@ -161,8 +162,8 @@ training, selection or export artifacts cause an error in that mode.
   An empty-directory Slurm preflight and its restart produced identical
   plan and checkout hashes with the real inputs, including 42 LAFAN
   recordings and 5,961 SMPL paths (three absent). The training measurements
-  come from the earlier segmented commands. A fresh end-to-end GPU run of
-  this wrapper remains unverified.
+  come from the earlier segmented commands. The fresh Slurm run started
+  on December 29. Its final evaluation receipt is still pending.
 
 The optional native speed teacher, explicit knee and get-up controllers,
 jump corrections and the research bundle's 60 ms tracker weights use
