@@ -1,6 +1,6 @@
-# PM01 EDU simulation integration check · 29 December 2026
+# PM01 EDU simulation integration check · 29–30 December 2026
 
-**Keep 400798/500 for the integrated demo.** The December 23 student improved some daily activities and retained four-direction walking with braking. It lost 52 completions overall, struggled to start one walk and failed every uncalibrated 30-second run. All comparisons below use simulation and development or validation inputs. No independent test, physical headset or robot was used.
+**Keep 400798/500 for the integrated demo.** The December 29 reproduction stopped at the second teacher check. It produced no new SONIC student. The December 23 student improved some daily activities and retained four-direction walking with braking. It lost 52 completions overall, struggled to start one walk and failed every uncalibrated 30-second run. All comparisons below use simulation and development or validation inputs. No independent test, physical headset or robot was used.
 
 ## What ran from an empty directory
 
@@ -8,15 +8,15 @@
 | --- | --- | --- |
 | [Short CPU run](README.md#checking-an-existing-run-without-restarting-it) | Public G1, two original BONES walks, two updates each for teacher, distillation and PPO. Verified 12 W&B runs, input modes, virtual PICO and arm export. | The student finished 0/54 mode trials. This checks the steps only. |
 | [Full data in separate allocations](README.md#comparing-the-integrated-student-with-earlier-controllers) | December 22–23. Five allocations used 98,123 GB200 seconds. Teacher to 36k on a 48k schedule, selected 30k, distilled 8k, evaluated inputs and exported the arm bundle. | The student missed the walking minimum at 7,200 and 8,000. PPO was skipped. |
-| [Single Slurm entry point](README.md#one-command-across-slurm-allocations) | December 29. Fresh work at `4ba253a`, verified identical plan and snapshot on reopening. Preparation finished in 715 GPU seconds and the driver started the first teacher allocation. | The end-to-end result is pending. Check each receipt, including the decision to run or skip PPO. |
+| [Single Slurm entry point](README.md#one-command-across-slurm-allocations) | December 29–30. Fresh work at `4ba253a`. Preparation and two teacher allocations used 715 + 25,122 + 25,627 = 51,464 GB200 seconds. All three allocations finished and were released. | The [24k validation decision](#why-the-clean-run-stopped-at-24000) blocked 36k. The selected 30k checkpoint, distillation, PPO, input evaluation and export were never reached. |
 
 The new work uses the public G1 release at `6733128a`, 42 LAFAN recordings and 5,961 BONES CSV files. The snapshot pins the presence of paired SMPL files, including three missing files. It contains 651 runtime files, including 111 materialized Git LFS assets. The training and validation catalogues contain 6,026 and 86 clips from 234 and 28 people respectively. Earlier PM01 checkpoints are optional comparison inputs only.
 
 The new training library, validation library, clip manifest and extracted G1 policy all matched the December 22 files byte for byte. The direct teacher starts from a new initialization. The student uses the public policy during distillation. Reproducible data preparation alone cannot establish the final student's performance.
 
-The follow-up checks at `6ee32ee` passed 365 tests and a separate empty-directory plan and restart without scheduling training. These checks reject unresolved Git LFS pointers and mismatched speed calibration trials. The active run keeps its original snapshot.
+The follow-up checks at `6ee32ee` passed 365 tests and a separate empty-directory plan and restart without scheduling training. These checks reject unresolved Git LFS pointers and mismatched speed calibration trials. The December 29 run retained its original snapshot throughout.
 
-The review is due January 12, 2027 at 09:00 JST, with delivery by the end of that day. The new reproduction has an earlier cutoff of January 6 at 00:00 JST to leave time for verification.
+The review is due January 12, 2027 at 09:00 JST, with delivery by the end of that day. The generation of new training data and weights for this run ended before the January 6 cutoff.
 
 ## First teacher segment from the December 29 run
 
@@ -30,7 +30,44 @@ The [new teacher](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM
 
 At 12,000 updates, LAFAN daily completions rose from 10 to 19/84. BONES fell from 298 to 290/432, accounting for 33 of 35 lost completions. This group also lost 59.2 seconds in total, outweighing the combined 38.06 seconds gained by the LAFAN groups. The controller selection stays unchanged.
 
-The [second teacher allocation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-473ee7d3d4d1-teacher-until-24000) began at update 12,001. A temporary Slurm configuration lookup failure stopped the CPU driver while training continued. The driver rejoined the recorded allocation, preserving both completed stages and the frozen checkout. This run uses a separate, bounded retry of read-only status queries on the CPU host. New checkouts include [the retry in the stage runner](README.md#one-command-across-slurm-allocations).
+The [second teacher allocation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-473ee7d3d4d1-teacher-until-24000) began at update 12,001. A temporary Slurm configuration lookup failure stopped the CPU driver while training continued. The driver rejoined the recorded allocation, preserving both completed stages and the frozen checkout. This run used a separate, bounded retry of read-only status queries on the CPU host. New checkouts include [the retry in the stage runner](README.md#one-command-across-slurm-allocations).
+
+## Why the clean run stopped at 24,000
+
+The [SDK decision and contact replay](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-integration-gate-20261230) cover the December 29 teacher. The same 612 validation conditions pair each motion and start with two damping settings and three delays. The decision uses only 12k, 18k and 24k. The other checkpoints are diagnostic.
+
+| Updates | Dec 22 / 612 | Dec 29 / 612 | Dec 29 mean seconds | Walk / 96 | Walk 40 ms / 32 | Other LAFAN / 84 | BONES / 432 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **12,000** | 339 | 351 | 7.423 | 42 | 11 | 19 | 290 |
+| 14,000 | 355 | 338 | 7.345 | 34 | 12 | 20 | 284 |
+| 16,000 | 353 | 364 | 7.626 | 43 | 13 | 17 | 304 |
+| **18,000** | 370 | 372 | 7.577 | 43 | 13 | 18 | 311 |
+| 20,000 | 368 | 373 | 7.659 | 38 | 6 | 16 | 319 |
+| 22,000 | 365 | 368 | 7.693 | 43 | 13 | 18 | 307 |
+| **24,000** | 391 | 354 | 7.641 | 37 | 11 | 10 | 307 |
+
+Completion count fell from 372 to 354 over the last decision interval, with 27 gains and 45 losses. The mean rose because the 213 conditions that failed at both checkpoints gained 61.14 seconds in total. The final counts for walking and other LAFAN motions also fell below their starting values. Mean time, 40 ms walking and BONES passed. Five gains offset five losses in 40 ms walking from 12k to 24k.
+
+At 24k, the December 29 teacher gained 15 and lost 52 completions against the December 22 teacher. Against the research controller it gained two and lost 87. The archives match on prepared data, initial weights, settings and drive profiles. The training trajectories diverged. A comparison of two runs cannot establish the reason for that divergence.
+
+The W&B stream paused at update 14,050 and caught up during training. Final readback verified the two consecutive histories, updates 1–12,000 and 12,001–24,000, plus all nine SDK files. The last receipt is `receipts/teacher-24000.json`. The driver exited with status 1 after reading the validation decision. No further allocation was submitted.
+
+### Matched foot support
+
+The extra CPU check replayed 69 pairs in the serial SDK. It includes all 48 LAFAN walking starts from the official stance and 21 reference starts whose completion changed. The first three seconds cover a two-second hold and a one-second transition. On standing walks, 33 → 35 of 48 reached the end of that transition and 21 → 20 completed. From reference starts, completions fell from 21 to 17. That group accounted for 63.40 of the 70.12 seconds lost on walks.
+
+Nine of ten lost walking conditions came from `walk2_subject4_rep0`. Seven of them crossed the left ankle position threshold 3.78–3.82 seconds into the motion, including three that had already passed the standing transition. At those same ticks, median left ankle error rose from 13.2 to 20.5 cm. At 24k the left foot carried 76–107% of body weight over the final five sampled control ticks. These failures occurred under load. They do not establish why training changed the foot placement.
+
+Six losses on `ground1_subject4_rep0` occurred at 9.56–9.80 seconds of a 9.98-second motion. Median base orientation error at those ticks rose from 12.4° to 25.8°. Each group repeats a single recording under different controls. These validation examples stay outside training.
+
+To reproduce the measurements, set the SDK and model paths as in the [environment instructions](README.md#environment-and-data). Use the pipeline directory containing `direct/`, `reports/` and `receipts/`. Pick a new output file outside the run.
+
+```bash
+python -m pm01.teacher_support --work /scratch/pm01-slurm \
+  --before 12000 --after 24000 --out /scratch/pm01-support.json
+```
+
+The replay checks saved weight hashes and validation membership. It compares both controllers at the first failing tick when outcomes differ and checks the standing transition where available. A mismatch with the recorded failure stops the replay. The command uses CPU simulation only.
 
 ## December 22–23 student and reference controller
 

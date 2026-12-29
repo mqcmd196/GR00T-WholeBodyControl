@@ -34,6 +34,19 @@ DEFAULTS = dict(
 )
 
 
+class TeacherGateStop(ValueError):
+    """The verified segment finished, but its validation results prohibit continuing."""
+
+    def __init__(self, root, step, decision):
+        failed = ", ".join(key for key, passed in decision["checks"].items() if not passed)
+        receipt = root / "receipts" / f"teacher-{step}.json"
+        super().__init__(
+            f"PM01_TEACHER_GATE_STOP: teacher-{step} completed and was verified. "
+            f"Failed continuation checks: {failed}. No subsequent stage was started. "
+            f"Resuming this work directory will recheck the same decision. See {receipt}"
+        )
+
+
 def read(path):
     return json.loads(path.read_text())
 
@@ -205,8 +218,12 @@ def freeze(repo, snapshot, paths):
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dest)
             # A pointer is tracked and has a stable hash, but cannot be used by the simulator.
-            if dest.stat().st_size <= 1024 and dest.read_bytes().startswith(b"version https://git-lfs.github.com/spec/v1"):
-                raise ValueError(f"Unresolved Git LFS pointer: {name}. Run git lfs pull before creating the checkout.")
+            if dest.stat().st_size <= 1024 and dest.read_bytes().startswith(
+                b"version https://git-lfs.github.com/spec/v1"
+            ):
+                raise ValueError(
+                    f"Unresolved Git LFS pointer: {name}. Run git lfs pull before creating the checkout."
+                )
             return name, digest(dest)
 
         with ThreadPoolExecutor(4) as pool:
@@ -732,8 +749,8 @@ class Pipeline:
         for step in range(12000, end + 1, 12000):
             pause = args.through == "teacher" and step == end and args.pause_before_sdk
             decision = self.segment(step, pause)
-            if step < end:
-                require(decision["continue_teacher"], f"Teacher {step} did not pass continuation checks")
+            if step < end and not decision["continue_teacher"]:
+                raise TeacherGateStop(self.root, step, decision)
         if args.through == "teacher":
             return
         self.branch()
@@ -793,6 +810,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except TeacherGateStop as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(1) from None
     except subprocess.CalledProcessError as exc:
         print(f"Stage failed with status {exc.returncode}. See the stage log.", file=sys.stderr)
         raise SystemExit(exc.returncode if exc.returncode > 0 else 128 - exc.returncode) from None

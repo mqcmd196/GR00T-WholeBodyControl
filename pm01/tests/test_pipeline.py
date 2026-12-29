@@ -170,8 +170,7 @@ def test_checks_only_never_starts_gpu_or_preparation(run, monkeypatch):
         launch("--sdk-only", first=True)
 
 
-def test_teacher_stop_restart_and_partial_validation(run, monkeypatch):
-    root, launch = run
+def fake_teacher(root, monkeypatch, *, interrupt=False, metrics=None):
     work = root / "direct"
     calls = []
     with (pipe.CONFIG / "motions.tsv").open() as stream:
@@ -199,7 +198,7 @@ def test_teacher_stop_restart_and_partial_validation(run, monkeypatch):
                 put(work / "assets/sdk_drive.json", {})
                 return
             end = int(arg("--teacher-until"))
-            assert kw["env"]["PM01_KEEP_EVERY"] == "4000"
+            assert kw["env"]["PM01_KEEP_EVERY"] == ("4000" if end == 12000 else "2000")
             for k in pipe.teacher_steps(end):
                 put(work / "teacher" / f"update-{k}.pt", k)
             h = put(work / "teacher/last.pt", end)
@@ -213,19 +212,27 @@ def test_teacher_stop_restart_and_partial_validation(run, monkeypatch):
             assert kw["env"]["CUDA_VISIBLE_DEVICES"] == ""
             k = pipe.read(Path(arg("--checkpoint")))
             calls.append(k)
-            if k == 8000 and calls.count(8000) == 1:
+            if interrupt and k == 8000 and calls.count(8000) == 1:
                 raise subprocess.CalledProcessError(1, cmd)
+            values = dict(bones=300 + k // 1000, seconds=4 + k / 4000)
+            values.update((metrics or {}).get(k, {}))
             put(
                 Path(arg("--out")),
                 report(
                     library=pipe.digest(work / "data/validation.pkl"),
                     weights=pipe.digest(Path(arg("--checkpoint"))),
-                    bones=300 + k // 1000,
-                    seconds=4 + k / 4000,
+                    **values,
                 ),
             )
 
     monkeypatch.setattr(subprocess, "run", fake)
+    return calls
+
+
+def test_teacher_stop_restart_and_partial_validation(run, monkeypatch):
+    root, launch = run
+    work = root / "direct"
+    calls = fake_teacher(root, monkeypatch, interrupt=True)
     until = ("--through", "teacher", "--teacher-until", "12000")
     launch(*until, "--pause-before-sdk", first=True)
     assert calls == ["prepare", "teacher"]
@@ -238,6 +245,50 @@ def test_teacher_stop_restart_and_partial_validation(run, monkeypatch):
     put(work / "teacher/update-4000.pt", 0)
     with pytest.raises(ValueError, match="Changed completed stage"):
         launch(*until)
+
+
+def test_verified_teacher_gate_stop_survives_resume_and_rejects_corruption(run, monkeypatch):
+    root, launch = run
+    metrics = {
+        4000: dict(bones=230, walk=38, walk40=10, daily=15),
+        8000: dict(bones=260, walk=40, walk40=11, daily=17),
+        12000: dict(bones=290, walk=42, walk40=12, daily=19),
+        18000: dict(bones=311, walk=43, walk40=13, daily=18),
+        24000: dict(bones=307, walk=37, walk40=12, daily=10),
+    }
+    receipt = root / "receipts/teacher-24000.json"
+    with monkeypatch.context() as patch:
+        calls = fake_teacher(root, patch, metrics=metrics)
+        with pytest.raises(pipe.TeacherGateStop) as first:
+            launch(first=True)
+        assert "teacher-24000 completed and was verified" in str(first.value)
+        assert "Failed continuation checks: completed, walk, daily." in str(first.value)
+        assert str(receipt) in str(first.value)
+        assert not pipe.read(receipt)["decision"]["continue_teacher"]
+        expected = ["prepare", "teacher", *pipe.teacher_steps(12000), "teacher", *pipe.teacher_steps(24000)]
+        assert calls == expected
+        with pytest.raises(pipe.TeacherGateStop) as resumed:
+            launch()
+        assert str(resumed.value) == str(first.value)
+        assert calls == expected
+        assert not (root / "student").exists()
+
+    # The command-line diagnostic preserves the unsuccessful exit status without a crash traceback.
+    cmd = [sys.executable, "-B", "-m", "pm01.pipeline", "--work", str(root), "--sdk-only"]
+    result = subprocess.run(cmd, cwd=pipe.PACKAGE.parent, capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "PM01_TEACHER_GATE_STOP" in result.stderr and "Traceback" not in result.stderr
+    assert str(first.value) in result.stderr
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected stage on resume"))
+    original = pipe.read(receipt)
+    put(receipt, dict(original, decision=dict(original["decision"], continue_teacher=True)))
+    with pytest.raises(ValueError, match="Stale teacher decision"):
+        launch()
+    put(receipt, original)
+    put(root / "direct/teacher/update-18000.pt", 0)
+    with pytest.raises(ValueError, match="Changed completed stage teacher-24000"):
+        launch()
 
 
 @pytest.mark.parametrize("eligible", [True, False])

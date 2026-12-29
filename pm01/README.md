@@ -2,7 +2,7 @@
 
 Start from the released G1 weights, original BONES and LAFAN1 recordings, and the official 24-joint EDU model. The full-data pipeline prepares PM01 references, trains a direct-reference teacher, distills it into SONIC and checks whether the student qualifies for decoder PPO. It evaluates and exports the resulting controller with SMPL, teleop, tracker estimators, virtual PICO and the released motion planner in the official serial MuJoCo model.
 
-See the [December 29 integration check](INTEGRATION.md) for the current demo choice, reproduction status and separate controllers. The [input checks](INPUT_STATUS.md) compare matched SMPL, VR and PICO trials. The [standing-start comparison](STAND_ENTRY.md) covers a separate paired experiment on a saved student.
+See the [December 29–30 integration check](INTEGRATION.md) for the current demo choice, reproduction status and separate controllers. The [input checks](INPUT_STATUS.md) compare matched SMPL, VR and PICO trials. The [standing-start comparison](STAND_ENTRY.md) covers a separate paired experiment on a saved student.
 
 ## Resumable full-data pipeline
 
@@ -169,9 +169,20 @@ training, selection or export artifacts cause an error in that mode.
   and all 24 outputs per input.
   An empty-directory Slurm preflight and its restart produced identical
   plan and checkout hashes with the real inputs, including 42 LAFAN
-  recordings and 5,961 SMPL paths (three absent). The training measurements
-  come from the earlier segmented commands. The fresh Slurm run started
-  on December 29. Its final evaluation receipt is still pending.
+  recordings and 5,961 SMPL paths (three absent). The complete student
+  measurements come from the earlier segmented commands. The December 29
+  Slurm run [stopped at 24k](INTEGRATION.md#why-the-clean-run-stopped-at-24000).
+  Its final teacher receipt records failed completion, walk and daily checks.
+  There is no student or final evaluation receipt from that run.
+
+If a verified teacher misses a required continuation check, the current
+driver prints `PM01_TEACHER_GATE_STOP`, the failed checks and the receipt
+path, then exits with status 1. Restarting the same work directory validates
+the saved files and decision again. It cannot turn that decision into a pass
+or launch another training segment. Earlier versions raised a generic
+`ValueError` at this point. A missing or changed file remains a verification
+error. Use the [matched support replay](INTEGRATION.md#matched-foot-support)
+to investigate the same teacher conditions without launching training.
 
 The optional native speed teacher, explicit knee and get-up controllers,
 jump corrections and the research bundle's 60 ms tracker weights use
