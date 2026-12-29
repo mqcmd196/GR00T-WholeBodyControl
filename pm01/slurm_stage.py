@@ -13,6 +13,17 @@ import time
 import uuid
 
 CPUS_PER_TASK = 32
+SACCT_BACKOFF_SECONDS = (5, 10, 20, 40, 80, 120)
+TRANSIENT_SACCT_ERRORS = (
+    "unable to contact slurm controller",
+    "failed to fetch remote configs",
+    "failed to fetch config",
+    "could not establish a configuration source",
+    "connection refused",
+    "connection reset by peer",
+    "timed out",
+    "temporary failure in name resolution",
+)
 
 
 def command(*args, **options):
@@ -25,11 +36,36 @@ def save(path, data):
     tmp.replace(path)
 
 
+def accounting_row(number):
+    """Retry only a read of an already recorded allocation. Validate every returned row in wait()."""
+    query = ("sacct", "-nPX", "-j", number, "-o", "JobIDRaw,JobName%80,State,ExitCode,ElapsedRaw")
+    for attempt in range(len(SACCT_BACKOFF_SECONDS) + 1):
+        try:
+            return command(*query, stderr=subprocess.PIPE)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            if isinstance(exc, subprocess.CalledProcessError):
+                error = os.fsdecode(exc.stderr or "").strip()
+                if error:
+                    print(error, file=sys.stderr, flush=True)
+                if exc.returncode < 0 or not any(msg in error.lower() for msg in TRANSIENT_SACCT_ERRORS):
+                    raise
+            if attempt == len(SACCT_BACKOFF_SECONDS):
+                raise
+            delay = SACCT_BACKOFF_SECONDS[attempt]
+            print(
+                f"sacct for job {number} failed ({type(exc).__name__}). "
+                f"Retrying this query in {delay}s ({attempt + 1}/{len(SACCT_BACKOFF_SECONDS)}).",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(delay)
+
+
 def wait(path, job, *, terminal_only=False):
     """Use the accounting record for this allocation. An empty queue alone is inconclusive."""
     missing = 0
     while "returncode" not in job:
-        row = command("sacct", "-nPX", "-j", job["id"], "-o", "JobIDRaw,JobName%80,State,ExitCode,ElapsedRaw")
+        row = accounting_row(job["id"])
         if not row and missing < 6:
             missing += 1
             time.sleep(10)

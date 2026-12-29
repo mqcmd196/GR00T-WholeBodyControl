@@ -6,10 +6,11 @@ import json
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from pm01 import pipeline
+from pm01 import pipeline, slurm_stage
 
 
 def executable(path, source):
@@ -145,6 +146,10 @@ elif prog == 'scontrol':
         raise RuntimeError(args)
 elif prog == 'sacct':
     assert job['released'] or (os.getenv('PURGED') and job['release_requested'])
+    if os.getenv('FAKE_SACCT_ONCE') and not (base/'outage').exists():
+        (base/'outage').touch()
+        print(os.environ['FAKE_SACCT_ONCE'], file=sys.stderr)
+        raise SystemExit(1)
     print('54321|' + job['name'] + '|' + os.getenv('FAKE_STATE','COMPLETED|0:0') + '|45')
 """
     for cmd in ("sbatch", "scontrol", "sacct"):
@@ -243,3 +248,87 @@ def test_reconnect_after_release_survives_purged_controller_record(cluster, monk
     assert invoke().returncode == 0
     calls = [json.loads(line)[0] for line in (work / "calls").read_text().splitlines()]
     assert calls == ["sbatch", "scontrol", "scontrol", "sacct", "scontrol", "sacct"]
+
+
+@pytest.mark.parametrize(
+    "diagnostic",
+    [
+        "sacct: error: _fetch_child: failed to fetch remote configs: "
+        "Unable to contact slurm controller (connect failure)",
+        "sacct: error: _establish_config_source: failed to fetch config",
+        "sacct: fatal: Could not establish a configuration source",
+    ],
+)
+def test_sacct_outage_only_retries_the_recorded_query(cluster, monkeypatch, diagnostic):
+    work, _ = cluster
+    path = work / "slurm/teacher-12000.json"
+    path.parent.mkdir()
+    monkeypatch.setenv("FAKE_SACCT_ONCE", diagnostic)
+    sleeps = []
+    monkeypatch.setattr(slurm_stage, "time", SimpleNamespace(sleep=sleeps.append))
+    assert slurm_stage.run(path, "teacher-12000", [sys.executable, "-m", "pm01"]) == 0
+    calls = [json.loads(line) for line in (work / "calls").read_text().splitlines()]
+    assert [c[0] for c in calls] == ["sbatch", "scontrol", "scontrol", "sacct", "sacct"]
+    assert calls[2] == ["scontrol", "release", "54321"]
+    assert calls[-2] == calls[-1] and calls[-1][2:4] == ["-j", "54321"]
+    assert sleeps == [slurm_stage.SACCT_BACKOFF_SECONDS[0]]
+    assert pipeline.read(path)["state"] == "COMPLETED"
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+def test_sacct_exhaustion_keeps_the_job_for_reconnection(tmp_path, monkeypatch, timeout):
+    path = tmp_path / "job.json"
+    job = dict(id="54321", name="same", released=True)
+    slurm_stage.save(path, job)
+    calls, sleeps = [], []
+
+    def outage(*query, **kwargs):
+        calls.append(query)
+        if timeout:
+            raise subprocess.TimeoutExpired(query, 120)
+        raise subprocess.CalledProcessError(1, query, stderr="unable to contact slurm controller")
+
+    monkeypatch.setattr(slurm_stage, "command", outage)
+    monkeypatch.setattr(slurm_stage, "time", SimpleNamespace(sleep=sleeps.append))
+    with pytest.raises(subprocess.TimeoutExpired if timeout else subprocess.CalledProcessError):
+        slurm_stage.wait(path, job)
+    assert tuple(sleeps) == slurm_stage.SACCT_BACKOFF_SECONDS
+    assert len(calls) == len(sleeps) + 1 and len(set(calls)) == 1
+    assert calls[0][:4] == ("sacct", "-nPX", "-j", "54321")
+    assert pipeline.read(path) == job and "returncode" not in job
+
+
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        ("54322|same|COMPLETED|0:0|1", "identity mismatch"),
+        ("54321|different|COMPLETED|0:0|1", "identity mismatch"),
+        ("54321|same|UNKNOWN|0:0|1", "UNKNOWN"),
+        ("54321|same|RUNNING|0:0|1", "Unconfirmed release"),
+        ("54321|same|COMPLETED|0:0|1\n54321|same|FAILED|1:0|1", "ambiguous"),
+    ],
+)
+def test_timeout_does_not_bypass_accounting_or_release_checks(tmp_path, monkeypatch, row, message):
+    sleeps = []
+
+    def recover(*query, **kwargs):
+        if not sleeps:
+            raise subprocess.TimeoutExpired(query, 120)
+        return row
+
+    monkeypatch.setattr(slurm_stage, "command", recover)
+    monkeypatch.setattr(slurm_stage, "time", SimpleNamespace(sleep=sleeps.append))
+    path = tmp_path / "job.json"
+    with pytest.raises(RuntimeError, match=message):
+        slurm_stage.wait(path, dict(id="54321", name="same"), terminal_only=True)
+    assert len(sleeps) == 1 and not path.exists()
+
+
+def test_permanent_sacct_error_is_not_retried(monkeypatch):
+    def invalid(*query, **kwargs):
+        raise subprocess.CalledProcessError(1, query, stderr="sacct: invalid option")
+
+    monkeypatch.setattr(slurm_stage, "command", invalid)
+    monkeypatch.setattr(slurm_stage, "time", SimpleNamespace(sleep=lambda _: pytest.fail("unexpected retry")))
+    with pytest.raises(subprocess.CalledProcessError):
+        slurm_stage.accounting_row("54321")

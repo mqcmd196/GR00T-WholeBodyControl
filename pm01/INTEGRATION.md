@@ -18,9 +18,23 @@ The follow-up checks at `6ee32ee` passed 365 tests and a separate empty-director
 
 The review is due January 12, 2027 at 09:00 JST, with delivery by the end of that day. The new reproduction has an earlier cutoff of January 6 at 00:00 JST to leave time for verification.
 
-## Matched SDK validation
+## First teacher segment from the December 29 run
 
-The scores below predate the December 29 launch. The teacher uses the reference directly. Each student runs alone. Trials combine the same recordings, two damping settings, three command delays and the specified starts. The 40 ms column is a subset of walking.
+The [new teacher](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-473ee7d3d4d1-teacher-until-12000) passed the first continuation check. Completions and mean tracking time rose at each checkpoint. Both walking counts rose from 8,000 to 12,000. The comparisons below pair the December 22 and December 29 teachers on the same 612 SDK validation conditions. A gain or loss is a change in completion for an individual condition.
+
+| Updates | Completions, earlier → new | Gained / lost | Mean seconds, earlier → new | Walk / 96 | Walk 40 ms / 32 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4,000 | 252 → 235 | 26 / 43 | 6.234 → 6.030 | 8 → 7 | 3 → 1 |
+| 8,000 | 321 → 316 | 30 / 35 | 7.000 → 6.903 | 11 → 15 | 2 → 6 |
+| 12,000 | 339 → 351 | 47 / 35 | 7.457 → 7.423 | 31 → 42 | 6 → 11 |
+
+At 12,000 updates, LAFAN daily completions rose from 10 to 19/84. BONES fell from 298 to 290/432, accounting for 33 of 35 lost completions. This group also lost 59.2 seconds in total, outweighing the combined 38.06 seconds gained by the LAFAN groups. The controller selection stays unchanged.
+
+The [second teacher allocation](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-473ee7d3d4d1-teacher-until-24000) began at update 12,001. A temporary Slurm configuration lookup failure stopped the CPU driver while training continued. The driver rejoined the recorded allocation, preserving both completed stages and the frozen checkout. This run uses a separate, bounded retry of read-only status queries on the CPU host. New checkouts include [the retry in the stage runner](README.md#one-command-across-slurm-allocations).
+
+## December 22–23 student and reference controller
+
+These scores predate the December 29 launch. The teacher uses the reference directly. Each student runs alone. Trials combine the same recordings, two damping settings, three command delays and the specified starts. The 40 ms column is a subset of walking.
 
 | Controller | All / 612 | Mean time | BONES / 432 | LAFAN daily / 84 | Walk / 96 | Walk 40 ms / 32 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

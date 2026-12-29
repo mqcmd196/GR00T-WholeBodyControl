@@ -81,6 +81,14 @@ The plan pins the runner's absolute path and SHA256. The driver waits for
 any surviving runner and reconnects to the recorded job. If Slurm has
 already removed it from the controller cache, a matching terminal accounting
 record can confirm a previously requested release.
+For a recorded allocation, temporary controller connection errors and
+timeouts during `sacct` polling trigger up to six retries of the same
+read, with waits of 5, 10, 20, 40, 80 and 120 seconds. These retries never
+submit or release a job. An ambiguous result or an ID or name mismatch
+stops the runner. If polling stops, the job can still be running.
+Keep `runner-active.json`, the Slurm record and the frozen checkout.
+Check the recorded ID with `squeue` and `sacct`, then resume in the same
+work directory to rejoin the job.
 A failed or unconfirmed submission stops the pipeline
 without a retry. Check the stage log, the job record and Slurm before
 attempting recovery. Site accounting and project quotas are managed externally.
