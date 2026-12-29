@@ -383,14 +383,23 @@ class Pipeline:
         self.arm = root / "arm"
         self.active = root / "runner-active.json"
         self.online = not options["no_wandb"]
-        self.common = ["--workers", str(options["workers"]), "--project", options["project"]]
-        if not self.online:
-            self.common.append("--no-wandb")
         self.env = os.environ.copy()
         for name in ("WANDB_RUN_ID", "WANDB_RESUME", "WANDB_RUN_GROUP", "PM01_TEACHER_SEGMENT", "PM01_KEEP_EVERY"):
             self.env.pop(name, None)
         for key in ("sdk", "description"):
             self.env["PM01_" + key.upper()] = options.get(key, str(self.direct / "sources" / key))
+
+    def common_args(self, stage=None):
+        # The local SDK driver shares a CPU host. Only the bundled GPU jobs reserve 32 CPUs.
+        workers = self.options["workers"]
+        if self.frozen and stage in ("prepare", "evaluate"):
+            from pm01.slurm_stage import CPUS_PER_TASK
+
+            workers = CPUS_PER_TASK
+        args = ["--workers", str(workers), "--project", self.options["project"]]
+        if not self.online:
+            args.append("--no-wandb")
+        return args
 
     def pending(self, name):
         # A trainer may have written its marker before Slurm accounted for its exit.
@@ -452,7 +461,7 @@ class Pipeline:
             1024,
             "--save-every",
             100,
-            *self.common,
+            *self.common_args(stage),
         ]
         for key in PATHS:
             if key in o:
@@ -521,7 +530,7 @@ class Pipeline:
                 self.command(
                     f"{stage}-sdk-{step}",
                     "pm01.teacher_validation",
-                    [*params, checkpoint, "--work", work, "--out", out, *self.common],
+                    [*params, checkpoint, "--work", work, "--out", out, *self.common_args()],
                     CUDA_VISIBLE_DEVICES="",
                 )
             report = read(out)

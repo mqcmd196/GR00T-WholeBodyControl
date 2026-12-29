@@ -105,6 +105,7 @@ def test_runner_only_for_heavy_commands(run, monkeypatch):
         ("finetune", None),
         ("evaluate", None),
     ]
+    assert all(argv[argv.index("--workers") + 1] == "2" for argv, _, _ in actual)
     assert not pipe.active.exists()
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: calls.append(argv))
@@ -168,7 +169,9 @@ def test_hold_record_release_and_reuse_terminal(cluster, monkeypatch, state, cod
     assert invoke().returncode == code
     calls = [json.loads(line) for line in (work / "calls").read_text().splitlines()]
     assert [a[0] for a in calls] == ["sbatch", "scontrol", "scontrol", "sacct"]
-    assert {"--hold", "--no-requeue", "--time=10:00:00", "--gpus=nvidia_gb200:1"} <= set(calls[0])
+    assert {"--hold", "--no-requeue", "--time=10:00:00", "--gpus=nvidia_gb200:1", "--cpus-per-task=32"} <= set(
+        calls[0]
+    )
     assert calls[0][-5:] == ["--execute", sys.executable, "-m", "pm01", "a ; b"]
     assert calls[2] == ["scontrol", "release", "54321"]
     assert pipeline.read(work / "slurm/teacher-12000.json")["elapsed_seconds"] == 45

@@ -64,7 +64,10 @@ Repeat it on the same directory to check for changes without starting work.
 Use a new directory to run a different version.
 
 The [example runner](slurm_stage.py) requests one GB200, 32 CPUs and at
-most ten hours per stage on the `gpu` partition. It submits preparation,
+most ten hours per stage on the `gpu` partition. Its preparation and input
+evaluation jobs use all 32 CPU workers. The separate SDK panels on the
+driver host use `--workers` (two in the shared workspace preset).
+It submits preparation,
 each teacher segment, distillation, optional PPO and the final input
 integration sequentially. Each job is submitted on hold with requeue
 disabled. The runner records the job ID before release and waits for a

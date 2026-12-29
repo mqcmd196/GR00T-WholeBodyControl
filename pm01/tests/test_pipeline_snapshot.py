@@ -40,6 +40,7 @@ def tiny(tmp_path):
 from pathlib import Path
 from gear_sonic.dynamics import mode
 assert mode == 'original'
+assert sys.argv[sys.argv.index('--workers')+1] == '32'
 out = Path(sys.argv[sys.argv.index('--work')+1])
 files = ['data/manifest.json','data/train.pkl','data/validation.pkl','assets/g1_policy.pt']
 prepared = {}
@@ -199,3 +200,37 @@ def test_bvh_preflight_checks_warmup_and_ignores_test(tmp_path):
         else:
             with pytest.raises(ValueError, match="Changed BVH"):
                 pipeline.check_lafan(path, catalog)
+
+
+def test_only_allocated_data_stages_use_the_full_cpu_reservation(tiny, monkeypatch):
+    _, work, _ = tiny
+    options = pipeline.read(work / "pipeline.json")["options"]
+    assert options["workers"] == 2
+    monkeypatch.setattr(pipeline, "PACKAGE", work / "checkout/pm01")
+    pipe = pipeline.Pipeline(work, options)
+    commands = {}
+    monkeypatch.setattr(pipe, "command", lambda step, module, argv, **env: commands.update({step: argv}))
+    pipe.train("prepare", "prepare")
+    pipe.train("teacher-12000", "teacher", until=12000)
+    for stage in ("distill", "finetune", "evaluate"):
+        pipe.train(stage, stage)
+    assert {k: v[v.index("--workers") + 1] for k, v in commands.items()} == {
+        "prepare": "32",
+        "teacher-12000": "2",
+        "distill": "2",
+        "finetune": "2",
+        "evaluate": "32",
+    }
+
+    # A GPU command must not change the subsequent standalone SDK invocation.
+    def sdk(step, module, argv, **env):
+        assert module == "pm01.teacher_validation" and env == {"CUDA_VISIBLE_DEVICES": ""}
+        assert argv[argv.index("--workers") + 1] == "2" and "--no-wandb" in argv
+        raise InterruptedError("captured local SDK command")
+
+    monkeypatch.setattr(pipe, "command", sdk)
+    (pipe.student / "distill").mkdir(parents=True)
+    (pipe.student / "prepared.json").write_text("{}")
+    (pipe.student / "distill/update-8000.pt").touch()
+    with pytest.raises(InterruptedError, match="captured local SDK command"):
+        pipe.reports("distill", [8000])

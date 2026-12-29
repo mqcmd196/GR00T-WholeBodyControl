@@ -12,6 +12,8 @@ import sys
 import time
 import uuid
 
+CPUS_PER_TASK = 32
+
 
 def command(*args, **options):
     return subprocess.check_output(args, text=True, timeout=120, **options).strip()
@@ -84,7 +86,7 @@ def run(path, stage, argv):
             "--nodes=1",
             "--ntasks=1",
             "--gpus=nvidia_gb200:1",
-            "--cpus-per-task=32",
+            f"--cpus-per-task={CPUS_PER_TASK}",
             "--time=10:00:00",
             "--no-requeue",
             f"--job-name={job['name']}",
