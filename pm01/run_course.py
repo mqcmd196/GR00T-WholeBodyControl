@@ -30,17 +30,30 @@ class RunCourse:
         return self.actor({**obs, "tokenizer": token})
 
 
-def calibration(report):
-    """Fit one heading bias for this controller and packed reference on training rollouts."""
-    cases = report["cases"]
+def _check_course_panel(report, *, seed=None, correction=None):
+    """Keep the six requested trials distinct even when 0 and 20 ms use the same buffer."""
+    expected = {(gain, ms, max(ms, 20)) for gain in ("nominal", "sdk") for ms in (0, 20, 40)}
+    trials = {(r["damping"], r["delay_ms"], r["effective_delay_ms"]) for r in report["cases"]}
     if (
-        len(cases) != 6
-        or not all(c["completed"] and c["sustained_2mps"] for c in cases)
+        len(report["cases"]) != len(expected)
+        or trials != expected
+        or report["standing_perturbation_seed"] != seed
+        or report["course_calibration_sha256"] != correction
+        or report["controller"] != "SONIC"
+        or report["running_seconds"] != 30
         or report.get("track_course")
         or not report.get("repeated_stride")
         or report["start"] != "official_stand"
         or report["commands"] != [[30.0, 2.2, 0.0, 0.0]]
     ):
+        raise ValueError("Mismatched 30 s course trials, start or calibration")
+
+
+def calibration(report):
+    """Fit one heading bias for this controller and packed reference on training rollouts."""
+    _check_course_panel(report)
+    cases = report["cases"]
+    if not all(c["completed"] and c["sustained_2mps"] for c in cases):
         raise ValueError("Expected the unsteered 30 s six-condition training calibration")
     xy = np.asarray([c["command_displacement_xy_m"] for c in cases])
     if not np.isfinite(xy).all() or np.any(xy[:, 0] <= 0):
@@ -128,25 +141,45 @@ def prepare_course(work, policy, packed, output):
     }
     signature.update(controller=digest(policy), reference=digest(packed))
     done = audit_dir / "decision.json"
+
+    def check_output(accepted):
+        if not accepted and output.exists():
+            raise ValueError(f"Rejected course has a stale calibration at {output}. Use a fresh destination.")
+
+    def check_report(report, **settings):
+        _check_course_panel(report, **settings)
+        if (report["policy_sha256"], report["packed_reference_sha256"]) != (
+            signature["controller"], signature["reference"]
+        ):
+            raise ValueError("Course results belong to another controller or reference")
+
     if done.exists():
         saved = read(done)
         if saved.get("signature") == signature:
+            check_output(saved["accepted"])
             if not saved["accepted"] or (
                 output.exists() and digest(output) == saved["calibration_sha256"]
             ):
                 return
     if output.exists():
         prior = read(output)
-        if prior.get("format") != "pm01-run-course-v1":
-            raise ValueError(f"Unrecognized course calibration at {output}")
+        if (
+            prior.get("format") != "pm01-run-course-v1"
+            or prior.get("controller") != signature["controller"]
+            or prior.get("packed_reference") != signature["reference"]
+        ):
+            raise ValueError(f"Unrecognized or mismatched course calibration at {output}")
     baseline = audit_dir / "baseline.json"
     subprocess.run([*command, "--output", str(baseline)], check=True)
     report = read(baseline)
+    check_report(report)
     if not all(r["completed"] and r["sustained_2mps"] for r in report["cases"]):
         write(done, dict(signature=signature, accepted=False, stage="baseline"))
+        check_output(False)
         return
     fit = audit_dir / "candidate.json"
     write(fit, calibration(report))
+    correction = digest(fit)
     rows = []
     for seed in range(641001, 641005):
         result = audit_dir / f"standing-{seed}.json"
@@ -162,7 +195,11 @@ def prepare_course(work, policy, packed, output):
             ],
             check=True,
         )
-        rows.extend(read(result)["cases"])
+        held = read(result)
+        check_report(held, seed=seed, correction=correction)
+        rows.extend(held["cases"])
+    if digest(fit) != correction or digest(policy) != signature["controller"] or digest(packed) != signature["reference"]:
+        raise ValueError("Course inputs changed during evaluation")
     passed = sum(
         r["completed"]
         and r["post_acceleration_median_mps"] >= 2.0
@@ -180,9 +217,10 @@ def prepare_course(work, policy, packed, output):
             accepted=passed == len(rows) == 24,
             passed=passed,
             conditions=len(rows),
-            calibration_sha256=digest(fit),
+            calibration_sha256=correction,
         ),
     )
+    check_output(passed == len(rows) == 24)
 
 
 def prepare_command_calibration(work, policy, reference, course):

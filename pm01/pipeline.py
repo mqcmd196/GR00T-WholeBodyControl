@@ -204,6 +204,9 @@ def freeze(repo, snapshot, paths):
             src, dest = repo / name, root / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dest)
+            # A pointer is tracked and has a stable hash, but cannot be used by the simulator.
+            if dest.stat().st_size <= 1024 and dest.read_bytes().startswith(b"version https://git-lfs.github.com/spec/v1"):
+                raise ValueError(f"Unresolved Git LFS pointer: {name}. Run git lfs pull before creating the checkout.")
             return name, digest(dest)
 
         with ThreadPoolExecutor(4) as pool:

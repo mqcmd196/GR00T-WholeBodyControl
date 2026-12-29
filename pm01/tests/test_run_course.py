@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 from scipy.spatial.transform import Rotation
 
 from pm01.run_course import orient_course
@@ -42,8 +43,12 @@ def test_course_recipe_publishes_only_after_all_four_physical_starts(tmp_path, m
 
     def simulate(cmd, check):
         calls.append(cmd)
+        calibrated = "--course-calibration" in cmd
         rows = [
             dict(
+                damping=damping,
+                delay_ms=ms,
+                effective_delay_ms=max(ms, 20),
                 completed=True,
                 sustained_2mps=True,
                 command_displacement_xy_m=[60.0, -10.0],
@@ -52,12 +57,17 @@ def test_course_recipe_publishes_only_after_all_four_physical_starts(tmp_path, m
                 final_two_seconds_mean_mps=2.1,
                 max_lateral_deviation_m=1.0,
             )
-            for _ in range(6)
+            for damping in ("nominal", "sdk")
+            for ms in (0, 20, 40)
         ]
         write(
             Path(cmd[cmd.index("--output") + 1]),
             dict(
                 cases=rows,
+                standing_perturbation_seed=int(cmd[cmd.index("--standing-perturbation-seed") + 1]) if calibrated else None,
+                course_calibration_sha256=digest(Path(cmd[cmd.index("--course-calibration") + 1])) if calibrated else None,
+                controller="SONIC",
+                running_seconds=30,
                 track_course=False,
                 repeated_stride={"start": 3},
                 start="official_stand",
@@ -73,6 +83,42 @@ def test_course_recipe_publishes_only_after_all_four_physical_starts(tmp_path, m
     assert len(calls) == 5 and read(output)["controller"] == digest(policy)
     prepare_course(tmp_path, policy, packed, output)
     assert len(calls) == 5
+    stored = output.read_bytes()
+    policy.write_bytes(b"different controller")
+    with pytest.raises(ValueError, match="mismatched course calibration"):
+        prepare_course(tmp_path, policy, packed, output)
+    assert len(calls) == 5 and output.read_bytes() == stored
+
+
+@pytest.mark.parametrize("changed", ["duplicate", "buffer", "seed", "calibration"])
+def test_course_rejects_six_successes_from_the_wrong_panel(changed):
+    from pm01.run_course import _check_course_panel
+
+    rows = [
+        dict(damping=gain, delay_ms=ms, effective_delay_ms=max(ms, 20), completed=True)
+        for gain in ("nominal", "sdk")
+        for ms in (0, 20, 40)
+    ]
+    panel = dict(
+        cases=rows,
+        standing_perturbation_seed=641001,
+        course_calibration_sha256="fit",
+        controller="SONIC",
+        running_seconds=30,
+        repeated_stride={"start": 3},
+        start="official_stand",
+        commands=[[30, 2.2, 0, 0]],
+    )
+    if changed == "duplicate":
+        rows[0] = rows[1]
+    elif changed == "buffer":
+        rows[0]["effective_delay_ms"] = 0
+    elif changed == "seed":
+        panel["standing_perturbation_seed"] = 641002
+    else:
+        panel["course_calibration_sha256"] = "old"
+    with pytest.raises(ValueError, match="Mismatched"):
+        _check_course_panel(panel, seed=641001, correction="fit")
 
 
 def test_segmented_turn_respects_command_time_and_matches_facing():

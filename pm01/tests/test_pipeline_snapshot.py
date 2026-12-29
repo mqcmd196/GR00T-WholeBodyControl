@@ -137,6 +137,18 @@ else:
     return repo, work, start
 
 
+def test_unresolved_lfs_mesh_stops_before_publishing_the_snapshot(tiny, tmp_path, monkeypatch):
+    repo, work, _ = tiny
+    mesh = repo / "gear_sonic/g1.STL"
+    mesh.write_bytes(b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"0" * 64 + b"\nsize 3000\n")
+    monkeypatch.setenv("PATH", str(tmp_path / "fake-bin"))
+    other = tmp_path / "second"
+    with pytest.raises(ValueError, match=r"gear_sonic/g1.STL.*git lfs pull"):
+        pipeline.freeze(repo, other, pipeline.read(work / "checkout/manifest.json")["paths"])
+    assert not other.exists()
+    assert not list(tmp_path.glob(".pm01-source-*"))
+
+
 def test_resume_uses_frozen_checkout_for_the_driver_and_batch_job(tiny):
     repo, work, start = tiny
     copy = work / "checkout"
