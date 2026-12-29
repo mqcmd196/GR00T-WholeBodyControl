@@ -8,9 +8,13 @@
 | --- | --- | --- |
 | [Short CPU run](README.md#checking-an-existing-run-without-restarting-it) | Public G1, two original BONES walks, two updates each for teacher, distillation and PPO. Verified 12 W&B runs, input modes, virtual PICO and arm export. | The student finished 0/54 mode trials. This checks the steps only. |
 | [Full data in separate allocations](README.md#comparing-the-integrated-student-with-earlier-controllers) | December 22–23. Five allocations used 98,123 GB200 seconds. Teacher to 36k on a 48k schedule, selected 30k, distilled 8k, evaluated inputs and exported the arm bundle. | The student missed the walking minimum at 7,200 and 8,000. PPO was skipped. |
-| [Single Slurm entry point](README.md#one-command-across-slurm-allocations) | December 29. Fresh work at `4ba253a`, verified identical plan and snapshot on reopening. The first real allocation started preparation from 6,003 raw motion files. | The end-to-end result is pending. Check each receipt, including the decision to run or skip PPO. |
+| [Single Slurm entry point](README.md#one-command-across-slurm-allocations) | December 29. Fresh work at `4ba253a`, verified identical plan and snapshot on reopening. Preparation finished in 715 GPU seconds and the driver started the first teacher allocation. | The end-to-end result is pending. Check each receipt, including the decision to run or skip PPO. |
 
 The new work uses the public G1 release at `6733128a`, 42 LAFAN recordings and 5,961 BONES CSV files. The snapshot pins the presence of paired SMPL files, including three missing files. It contains 651 runtime files, including 111 materialized Git LFS assets. The training and validation catalogues contain 6,026 and 86 clips from 234 and 28 people respectively. Earlier PM01 checkpoints are optional comparison inputs only.
+
+The new training library, validation library, clip manifest and extracted G1 policy all matched the December 22 files byte for byte. The direct teacher starts from a new initialization. The student uses the public policy during distillation. Reproducible data preparation alone cannot establish the final student's performance.
+
+The follow-up checks at `6ee32ee` passed 365 tests and a separate empty-directory plan and restart without scheduling training. These checks reject unresolved Git LFS pointers and mismatched speed calibration trials. The active run keeps its original snapshot.
 
 The review is due January 12, 2027 at 09:00 JST, with delivery by the end of that day. The new reproduction has an earlier cutoff of January 6 at 00:00 JST to leave time for verification.
 
