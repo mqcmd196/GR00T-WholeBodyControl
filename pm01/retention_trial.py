@@ -16,7 +16,8 @@ from pm01.verify_recipe import check_files, require
 ORIGINAL_TARGET = 48000
 KEEP_EVERY = 2000
 SAVE_EVERY = 100
-WEIGHTS = {"control": 0.0, "retain": 0.1}
+CANDIDATES = ("retain", "delay", "walk", "walk_delay")
+WEIGHTS = {"control": 0.0, **dict.fromkeys(CANDIDATES, 0.1)}
 
 
 def verify_state(path, step):
@@ -32,6 +33,7 @@ def verify_state(path, step):
 
 
 def verify_pipeline(root, parent):
+    os.environ.setdefault("PM01_WORK", str(root.resolve() / "direct"))
     from pm01.paths import CONFIG, PACKAGE, digest, read
 
     work = root / "direct"
@@ -101,6 +103,18 @@ def verify_pipeline(root, parent):
     )
 
 
+def trial_inputs(parent, arm, target, project):
+    return dict(
+        **parent,
+        arm=arm,
+        retention_weight=WEIGHTS[arm],
+        target=target,
+        save_every=SAVE_EVERY,
+        keep_every=KEEP_EVERY,
+        project=project,
+    )
+
+
 def trial_config(work, inputs, group):
     from omegaconf import OmegaConf
 
@@ -142,15 +156,8 @@ def trial(args):
         and not any(out.glob("update-*.pt")),
         "Trial already started; retries are disabled",
     )
-    inputs = verify_pipeline(args.pipeline, args.parent)
-    inputs.update(
-        arm=args.arm,
-        retention_weight=WEIGHTS[args.arm],
-        target=args.target,
-        save_every=SAVE_EVERY,
-        keep_every=KEEP_EVERY,
-        project=args.project,
-    )
+    parent = verify_pipeline(args.pipeline, args.parent)
+    inputs = trial_inputs(parent, args.arm, args.target, args.project)
     config = out / "train.yaml"
     if plan.exists():
         record = read(plan)
@@ -186,15 +193,28 @@ def trial(args):
         PYTHONPATH=str(REPO) + os.pathsep + os.environ.get("PYTHONPATH", ""),
     )
     env.pop("PM01_TEACHER_SEGMENT", None)
+    plan_sha = digest(plan)
     started.touch(exist_ok=False)
     subprocess.run([sys.executable, "-m", "pm01.ppo"], cwd=REPO, env=env, check=True)
+    require(digest(plan) == plan_sha, "Changed trial plan")
     require(complete.is_file() and read(complete)["updates"] == args.target, "Missing teacher completion")
     verify_state(out / "last.pt", args.target)
+    checkpoints = {}
     for step in range(args.parent + KEEP_EVERY, args.target + 1, KEEP_EVERY):
-        verify_state(out / f"update-{step}.pt", step)
+        path = out / f"update-{step}.pt"
+        verify_state(path, step)
+        checkpoints[str(step)] = digest(path)
     final_sha = digest(out / "last.pt")
-    require(final_sha == digest(out / f"update-{args.target}.pt"), "Final teacher checkpoint mismatch")
-    write(complete, {**read(complete), "checkpoint_sha256": final_sha})
+    require(final_sha == checkpoints[str(args.target)], "Final teacher checkpoint mismatch")
+    write(
+        complete,
+        dict(
+            **read(complete),
+            checkpoint_sha256=final_sha,
+            checkpoints_sha256=checkpoints,
+            continuation_sha256=plan_sha,
+        ),
+    )
 
 
 def main():

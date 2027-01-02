@@ -35,10 +35,12 @@ def trial(tmp_path, monkeypatch):
     return retention, trainer, inputs
 
 
-@pytest.mark.parametrize("weight", [0.0, 0.1])
-def test_teacher_labels_follow_active_motion_and_shuffled_ppo_batches(trial, weight, monkeypatch, tmp_path):
+@pytest.mark.parametrize("arm, weight", [(None, 0.0), (None, 0.1), ("control", 0.0), ("retain", 0.1)])
+def test_teacher_labels_follow_active_motion_and_shuffled_ppo_batches(trial, arm, weight, monkeypatch, tmp_path):
     retention, trainer, inputs = trial
     inputs["retention_weight"] = weight
+    if arm is not None:
+        inputs["arm"] = arm
     retention.write(tmp_path / "continuation.json", dict(inputs=inputs))
     clips = [
         dict(key="walk1", source="walk.bvh", split="train"),
@@ -116,6 +118,11 @@ def test_teacher_labels_follow_active_motion_and_shuffled_ppo_batches(trial, wei
     trainer.append_to_log_dict(logs)
     assert logs["retention/loss"] == logs["retention/action_mse_normalized"] == 2.5
     receipt = retention.read(tmp_path / "retention-18001.json")
+    assert receipt["arm"] == ("retain" if weight else "control")
+    for prefix in ("walk_20ms", "other_0ms", "other_40ms"):
+        assert receipt[f"{prefix}_frames"] == 2
+        assert receipt[f"{prefix}_error_sum"] == 5
+        assert receipt[f"{prefix}_weight_sum"] == pytest.approx(2 / 3 if weight else 0)
     assert [receipt[f"{key}_frames"] for key in ("walk", "other", "bones")] == [2, 2, 2]
     assert [receipt[f"frames_{ms}ms"] for ms in (0, 20, 40)] == [4, 1, 1]
     assert (receipt["valid_frames"], receipt["batches"], receipt["loss_sum"], receipt["frame_loss_sum"]) == (
@@ -140,6 +147,91 @@ def test_teacher_labels_follow_active_motion_and_shuffled_ppo_batches(trial, wei
         6,
         5,
     )
+
+
+@pytest.mark.parametrize(
+    "arm, first, second",
+    [
+        ("delay", [1 / 12, 1 / 9, 1 / 3], [1 / 8, 1 / 6, 0]),
+        ("walk", [1 / 8, 1 / 8, 1 / 8], [1 / 7, 1 / 7, 0]),
+        ("walk_delay", [1 / 12, 1 / 9, 1 / 3], [1 / 8, 1 / 6, 0]),
+    ],
+)
+def test_retention_gradient_and_cumulative_strata(trial, tmp_path, monkeypatch, arm, first, second):
+    retention, trainer, inputs = trial
+    inputs.update(arm=arm, retention_weight=0.1)
+    retention.write(tmp_path / "continuation.json", dict(inputs=inputs))
+    trainer.create_optimizer()
+    groups = torch.tensor([[0, 1, 0, 1, 2], [0, 1, 1, 0, 0]])
+    delays = torch.tensor([[0, 0, 1, 2, 2], [0, 0, 1, 1, 2]])
+    trainer.frame_groups = groups.unbind(dim=1)
+    trainer.frame_delays = delays.unbind(dim=1)
+    obs = torch.zeros(2, 5, 1)
+    padding = torch.zeros_like(groups, dtype=torch.bool)
+    padding[1, 4] = True
+    rollout = dict(padding_mask=padding, all_obs_dict=dict(actor_obs=obs, tokenizer=obs))
+    monkeypatch.setattr(retention.Trainer, "_get_rollout_data", lambda *args: rollout)
+    batch = trainer._get_rollout_data([])
+    batch["mb_padding_mask"] = padding
+    other_metrics = {"ppo": 7}
+    monkeypatch.setattr(
+        retention.Trainer,
+        "_compute_loss",
+        lambda self, forward, batch: dict(loss=forward["policy_results"]["action_mean"].sum(), **other_metrics),
+    )
+    total_loss = 0
+    for epoch, factors in enumerate((first, second, [0.0] * 3)):
+        if epoch == 1:
+            padding[0, 3] = True
+        if epoch == 2:
+            padding.fill_(True)
+        mean = torch.arange(1.0, 11.0).reshape_as(obs).requires_grad_()
+        std = torch.ones_like(mean, requires_grad=True)
+        forward = dict(policy_results=dict(action_mean=mean, action_std=std))
+        result = trainer._compute_loss(forward, batch)
+        loss = result.pop("loss")
+        assert result == other_metrics
+        loss.backward()
+        weights = torch.tensor(factors)[delays]
+        weights[padding | (groups == 2)] = 0
+        if arm != "delay":
+            weights[groups == 1] = 0
+        torch.testing.assert_close(mean.grad, 1 + 0.2 * mean.detach() * weights.unsqueeze(-1))
+        assert std.grad is None
+        expected = (mean.detach().square().squeeze(-1) * weights).sum().item()
+        assert loss.item() == pytest.approx(55 + 0.1 * expected)
+        total_loss += expected
+
+    logs = {}
+    trainer.state.global_step = 1
+    trainer.append_to_log_dict(logs)
+    receipt = retention.read(tmp_path / "retention-18001.json")
+    assert receipt["arm"] == arm
+    assert receipt["valid_frames"] == 15 and receipt["batches"] == 3
+    assert receipt["frame_loss_sum"] == 504
+    assert receipt["loss_sum"] == pytest.approx(total_loss)
+    assert logs["retention/action_mse_normalized"] == pytest.approx(504 / 15)
+    assert logs["retention/loss"] == pytest.approx(total_loss / 3)
+    for group, counts, errors in (("walk", [4, 4, 0], [74, 180, 0]), ("other", [4, 2, 1], [106, 128, 16])):
+        for ticks, count in enumerate(counts):
+            prefix = f"{group}_{20 * ticks}ms"
+            weight = count * (first[ticks] + second[ticks]) / 2 if ticks < 2 else count * first[ticks]
+            if group == "other" and arm != "delay":
+                weight = 0
+            for key, value in (("frames", count), ("error_sum", errors[ticks]), ("weight_sum", weight)):
+                name = f"{prefix}_{key}"
+                assert receipt[name] == pytest.approx(value)
+                assert logs[f"retention/{name}"] == receipt[name]
+                assert type(receipt[name]) is (int if key == "frames" else float)
+
+
+@pytest.mark.parametrize("arm, weight", [("wrong", 0.1), ("walk", 0.0), ("delay", 0.2), ("control", 0.1)])
+def test_rejects_unknown_or_inconsistent_arm(trial, tmp_path, arm, weight):
+    retention, trainer, inputs = trial
+    inputs.update(arm=arm, retention_weight=weight)
+    retention.write(tmp_path / "continuation.json", dict(inputs=inputs))
+    with pytest.raises(ValueError, match="retention weight"):
+        trainer.create_optimizer()
 
 
 def test_rejects_resume_and_mismatched_teacher(trial, tmp_path):

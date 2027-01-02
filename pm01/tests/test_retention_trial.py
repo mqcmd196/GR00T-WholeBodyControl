@@ -9,11 +9,11 @@ import torch
 from pm01 import retention_trial as trial
 
 
-def save_checkpoint(path, step):
+def save_checkpoint(path, step, weight=1):
     torch.save(
         dict(
             updates=step,
-            policy={"weight": 1},
+            policy={"weight": weight},
             critic={"bias": 1},
             optimizer={"state": 1},
             scheduler={"last_epoch": step},
@@ -24,6 +24,10 @@ def save_checkpoint(path, step):
 
 @pytest.fixture
 def pipeline(tmp_path, monkeypatch):
+    return build_pipeline(tmp_path, monkeypatch)
+
+
+def build_pipeline(tmp_path, monkeypatch, *, clips=(), original=None):
     root = tmp_path / "pipeline"
     work = root / "direct"
     monkeypatch.setattr(os, "environ", os.environ.copy())
@@ -46,7 +50,7 @@ def pipeline(tmp_path, monkeypatch):
     write(work / "recipe.json", dict(settings=settings, group="original"))
     prepared = {}
     for name in ("data/train.pkl", "data/validation.pkl", "data/manifest.json", "assets/g1_policy.pt"):
-        write(work / name, name)
+        write(work / name, {"clips": clips} if name == "data/manifest.json" else name)
         prepared[name] = digest(work / name)
     write(work / "prepared.json", prepared)
     write(work / "assets/sdk_drive.json", {})
@@ -71,6 +75,7 @@ def pipeline(tmp_path, monkeypatch):
             write(
                 report,
                 dict(
+                    (original or {}).get(step, {}),
                     teacher_sha256=digest(path),
                     library_sha256=prepared["data/validation.pkl"],
                     independent_test_used=False,
@@ -112,11 +117,12 @@ def test_prepare_pair_and_launch_once(pipeline, tmp_path, monkeypatch):
     parent = root / "direct/teacher/update-18000.pt"
     start = digest(parent)
     groups = set()
-    for arm, weight in (("control", 0.0), ("retain", 0.1)):
+    for arm, weight in (("control", 0.0), ("delay", 0.1), ("walk", 0.1), ("walk_delay", 0.1), ("retain", 0.1)):
         launch(arm)
         out = tmp_path / arm
         plan = read(out / "continuation.json")
         groups.add(plan["group"])
+        assert plan["inputs"]["arm"] == arm
         assert plan["inputs"]["retention_weight"] == weight
         assert plan["inputs"]["parent"] == start == digest(out / "last.pt") == digest(out / "initial.pt")
         assert not parent.samefile(out / "last.pt")
@@ -125,7 +131,7 @@ def test_prepare_pair_and_launch_once(pipeline, tmp_path, monkeypatch):
         assert cfg.algo.trl.num_total_batches == 6000
         assert cfg.trainer._target_ == "pm01.teacher_retention.RetentionTrainer"
         assert cfg.callbacks.checkpoint._target_ == "pm01.learning.StageCallback"
-    assert len(groups) == 2
+    assert len(groups) == 5
     monkeypatch.setenv("PM01_TEACHER_SEGMENT", "24000")
 
     def fake_run(command, *, cwd, env, check):
@@ -141,7 +147,12 @@ def test_prepare_pair_and_launch_once(pipeline, tmp_path, monkeypatch):
 
     monkeypatch.setattr(trial.subprocess, "run", fake_run)
     launch("retain", prepare=False)
-    assert read(out / "complete.json")["checkpoint_sha256"] == digest(out / "last.pt")
+    complete = read(out / "complete.json")
+    assert complete["checkpoint_sha256"] == digest(out / "last.pt")
+    assert complete["continuation_sha256"] == digest(out / "continuation.json")
+    assert complete["checkpoints_sha256"] == {
+        str(step): digest(out / f"update-{step}.pt") for step in (20000, 22000, 24000)
+    }
     assert digest(parent) == start
     with pytest.raises(ValueError, match="already started"):
         launch("retain", prepare=False)

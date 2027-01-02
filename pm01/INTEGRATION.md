@@ -162,3 +162,61 @@ python -m pm01.compare_retention --pipeline "$PIPE" --control "$PAIR/control" \
 ```
 
 The original teacher gate still applies at 12k, 18k and 24k. Compared with the restarted control, the retention arm must also preserve overall, walking, 40 ms walking and daily completion counts at both 22k and 24k. The sums across those two checkpoints must increase for overall, walking and daily completions individually. Passing supports further evaluation. It does not select a new SONIC student, modify the original pipeline or submit further work.
+
+### Matched restart results, January 2
+
+The [validation audit](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-teacher-retention-audit-20270102) includes the aggregate scores, paired outcomes, replay traces and checkpoint checks for the direct teachers. Each restart added 147,456,000 control frames. The two jobs used 23,780 GB200 seconds in total. The 612 SDK conditions include the same motions under different starts and delays. The 40 ms column is a subset of walking.
+
+| Teacher | Updates | All / 612 | Mean seconds | Walk / 96 | Walk 40 ms / 32 | Daily / 84 | BONES / 432 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Shared | 12k | 351 | 7.423 | 42 | 11 | 19 | 290 |
+| Shared | 18k | 372 | 7.577 | 43 | 13 | 18 | 311 |
+| Uninterrupted | 20k | 373 | 7.659 | 38 | 6 | 16 | 319 |
+| Uninterrupted | 22k | 368 | 7.693 | 43 | 13 | 18 | 307 |
+| Uninterrupted | 24k | 354 | 7.641 | 37 | 11 | 10 | 307 |
+| Restart | 20k | 375 | 7.553 | 42 | 14 | 14 | 319 |
+| Restart | 22k | 371 | 7.709 | 37 | 12 | 22 | 312 |
+| Restart | 24k | 371 | 7.676 | 35 | 9 | 18 | 318 |
+| Retain | 20k | 384 | 7.774 | 48 | 16 | 18 | 318 |
+| Retain | 22k | 375 | 7.615 | 48 | 16 | 20 | 307 |
+| Retain | 24k | 391 | 7.831 | 44 | 10 | 16 | 331 |
+
+**Neither restart qualified for distillation.** At 24k retention gained 43 completions and lost 23 against the matched restart. The 40 ms conditions contributed 15 gains and 15 losses. The original gate required at least 11 walking completions at 40 ms and 19 daily completions. Retention also finished two fewer daily conditions than the restart at each of the last two checkpoints. The normalized action error was 1.2691 for the restart and 0.0975 for retention, measured on the states each teacher visited. This difference alone cannot establish better tracking.
+
+The physical audit covered 376 matched endpoints. On seven walking conditions with earlier regressions at 3.78–3.82 s, the 18k parent, uninterrupted 24k, restart 24k and retention 24k completed 7, 0, 4 and 6. Median left ankle errors at the comparison ticks were 10.48, 20.48, 12.93 and 15.44 cm. Three restarts ended before the comparison ticks and have no measurements there. The retention teacher still had zero median right foot load, so unloading the right foot alone does not explain those failures. In six ground motion conditions, completions were 6, 0, 0 and 6. This measures reference tracking. Dedicated get-up, knee control and the existing simulation baseline are separate evaluations. The common SONIC weights remain unchanged.
+
+### Isolating delay and motion effects
+
+All six walking and four daily completions lost by the retention teacher from 22k to 24k occurred at 40 ms. That delay accounted for 17.32% of all rollout frames. The next comparison tests whether the penalty underweights longer delays and whether constraining the other LAFAN actions interferes with learning. These are hypotheses. Sampling, physics, termination thresholds and PPO remain fixed.
+
+Use the same preparation, training and CPU evaluation commands above with one fresh directory for each new arm. Reuse the verified control and retention runs for the same 18k parent. Each candidate has a retention coefficient of 0.1.
+
+| Arm | Motions contributing gradients to the retention term | Normalization per minibatch |
+| --- | --- | --- |
+| `retain` | All training LAFAN | All valid LAFAN frames |
+| `delay` | All training LAFAN | Average the means of nonempty 0, 20 and 40 ms LAFAN bins |
+| `walk` | Training LAFAN walks | All valid LAFAN frames |
+| `walk_delay` | Training LAFAN walks | Divide each walking sum by all valid LAFAN frames at that delay, then average over nonempty LAFAN bins |
+
+The six `{walk,other}_{0,20,40}ms` groups in each retention receipt track valid frames across PPO epochs, the sum of normalized squared errors before gradient masking and the sum of applied weights before the 0.1 coefficient. Rollout frame counters count each control step once. Each new completion receipt binds the plan and all three numbered checkpoints to their digests. Legacy control and retention runs require the corresponding per-checkpoint verification records.
+
+After all SDK reports are available, compare every arm to the same restart and apply the original two gates.
+
+```bash
+for arm in delay walk walk_delay; do
+  python -m pm01.compare_retention --pipeline "$PIPE" --control "$PAIR/control" \
+    --arm "$arm" --retain "$PAIR/$arm" --out "$PAIR/$arm-comparison.json"
+done
+python - "$PAIR" <<'PY'
+import json
+import sys
+from pathlib import Path
+from pm01.compare_retention import rank_eligible
+
+rows = {a: json.loads((Path(sys.argv[1]) / f"{a}-comparison.json").read_text())
+        for a in ("delay", "walk", "walk_delay")}
+print(rank_eligible(rows))
+PY
+```
+
+Only eligible candidates enter the ranking. Compare the lower of the 22k and 24k counts for total completions, then for walking at 40 ms, then for daily motions. Use summed mean duration next and break exact ties in the order `delay`, `walk`, `walk_delay`. An empty list ends this comparison. The ranking never launches a student or promotes a model.

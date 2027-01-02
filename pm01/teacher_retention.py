@@ -1,4 +1,4 @@
-"""Compare direct-teacher PPO restarts with and without LAFAN action retention."""
+"""Compare teacher PPO restarts with optional walk masking and delay balancing."""
 
 import copy
 import os
@@ -27,8 +27,15 @@ class RetentionTrainer(Trainer):
             self.out = Path(os.environ["PM01_STAGE_DIR"])
             inputs = read(self.out / "continuation.json")["inputs"]
             self.retention_weight = inputs["retention_weight"]
-            if os.environ["PM01_STAGE"] != "teacher" or self.retention_weight not in (0.0, 0.1):
-                raise ValueError("Expected the control or retention teacher trial")
+            self.arm = inputs.get("arm", "retain" if self.retention_weight else "control")
+            if (
+                os.environ["PM01_STAGE"] != "teacher"
+                or self.arm not in ("control", "retain", "delay", "walk", "walk_delay")
+                or self.retention_weight != (0.0 if self.arm == "control" else 0.1)
+            ):
+                raise ValueError("Expected a teacher trial with the declared arm's retention weight")
+            self.balance_delay = self.arm in ("delay", "walk_delay")
+            self.walk_only = self.arm in ("walk", "walk_delay")
             initial = self.out / "initial.pt"
             self.parent_sha = digest(initial)
             if (
@@ -80,6 +87,7 @@ class RetentionTrainer(Trainer):
         }
         self.frames.update({f"frames_{20 * ticks}ms": (delays == ticks).sum() for ticks in range(3)})
         data["lafan"] = groups != 2
+        data["strata"] = (3 * groups + delays).unsqueeze(-1) == torch.arange(6, device=groups.device)
         obs = data["all_obs_dict"]
         labels = []
         for start in range(0, len(groups), 128):
@@ -89,12 +97,15 @@ class RetentionTrainer(Trainer):
         self.loss_sum = torch.zeros((), device=groups.device)
         self.frame_loss_sum = torch.zeros_like(self.loss_sum)
         self.valid_frames = groups.new_zeros(())
+        self.stratum_frames = groups.new_zeros((2, 3))
+        self.stratum_errors = self.loss_sum.new_zeros((2, 3))
+        self.stratum_weights = torch.zeros_like(self.stratum_errors)
         self.batches = 0
         return data
 
     def _get_mb_rollout_data(self, rollout_data, micro_batch_inds):
         batch = super()._get_mb_rollout_data(rollout_data, micro_batch_inds)
-        for key in ("parent_actions", "lafan"):
+        for key in ("parent_actions", "lafan", "strata"):
             batch[key] = rollout_data[key][micro_batch_inds]
         return batch
 
@@ -107,11 +118,26 @@ class RetentionTrainer(Trainer):
         if target.shape != mean.shape or mean.shape[:-1] != mask.shape:
             raise ValueError("Retention targets and action means must align frame by frame")
         error = (mean - target) / policy["action_std"].detach()
-        total = error.square().mean(dim=-1).masked_fill(~mask, 0).sum()
+        frame_errors = error.square().mean(dim=-1).masked_fill(~mask, 0)
+        total = frame_errors.sum()
         valid = mask.sum()
-        loss = total / valid.clamp_min(1)
+        strata = mb_rollout_data["strata"] & mask.unsqueeze(-1)
+        counts = strata.sum(dim=(0, 1)).view(2, 3)
+        sums = torch.where(strata, frame_errors.unsqueeze(-1), 0).sum(dim=(0, 1)).view(2, 3)
+        denominator = valid.clamp_min(1)
+        if self.balance_delay:
+            delay_counts = counts.sum(dim=0)
+            denominator = delay_counts.clamp_min(1) * delay_counts.count_nonzero().clamp_min(1)
+        active = 1 if self.walk_only else 2
+        if self.balance_delay or self.walk_only:
+            loss = (sums[:active] / denominator).sum()
+        else:
+            loss = total / denominator
         if self.retention_weight:
             result["loss"] = result["loss"] + self.retention_weight * loss
+            self.stratum_weights[:active] += counts[:active] / denominator
+        self.stratum_frames += counts
+        self.stratum_errors += sums.detach()
         self.loss_sum += loss.detach()
         self.frame_loss_sum += total.detach()
         self.valid_frames += valid
@@ -126,9 +152,15 @@ class RetentionTrainer(Trainer):
             loss_sum=self.loss_sum,
             frame_loss_sum=self.frame_loss_sum,
         )
+        for index, group in enumerate(("walk", "other")):
+            for ticks in range(3):
+                prefix = f"{group}_{ticks * 20}ms"
+                stats[f"{prefix}_frames"] = self.stratum_frames[index, ticks]
+                stats[f"{prefix}_error_sum"] = self.stratum_errors[index, ticks]
+                stats[f"{prefix}_weight_sum"] = self.stratum_weights[index, ticks]
         values = torch.stack(list(stats.values())).tolist()
         current = {
-            key: int(value) if key in self.frames or key == "valid_frames" else value
+            key: int(value) if key in self.frames or key.endswith("_frames") else value
             for key, value in zip(stats, values, strict=True)
         }
         current["batches"] = self.batches
@@ -146,6 +178,7 @@ class RetentionTrainer(Trainer):
                     update=step,
                     parent_updates=self.parent_updates,
                     parent=self.parent_sha,
+                    arm=self.arm,
                     retention_weight=self.retention_weight,
                     **self.counts,
                 ),
