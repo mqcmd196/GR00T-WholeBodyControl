@@ -262,3 +262,36 @@ python -m pm01.compare_anchors --pipeline "$PIPE" --control "$PAIR/control" \
 ```
 
 The report separates the two labels from the comparison with uninterrupted walk-and-delay training. It verifies all 41 training receipts per arm. Eligibility still requires the original teacher gate and both late comparisons with the original restart. The same ranking applies, with `anchor18` first on an exact tie. The shared 20k result cannot qualify either trial.
+
+### Holding the restart constant, January 3
+
+Each cell below shows the 22k and 24k counts on the same SDK validation set. Only the last two rows share the 20k restart and differ solely in the source of action labels. The earlier rows show how much variation occurs across other training histories.
+
+| Direct teacher | All 612 | Walk 96 | Walk at 40 ms, 32 | Other LAFAN 84 | BONES 432 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original continuous run | 368 → 354 | 43 → 37 | 13 → 11 | 18 → 10 | 307 → 307 |
+| Ordinary 18k restart | 371 → 371 | 37 → 35 | 12 → 9 | 22 → 18 | 312 → 318 |
+| Walk and delay, continued | 389 → 379 | 38 → 45 | 10 → 15 | 24 → 19 | 327 → 315 |
+| 18k labels | 375 → 394 | 38 → 46 | 10 → 14 | 18 → 24 | 319 → 324 |
+| 20k labels | 389 → 386 | 38 → 45 | 10 → 13 | 24 → 19 | 327 → 322 |
+
+Both label variants passed the original continuation gate. At 22k both lost the same six 40 ms walking cases from the shared parent to foot position errors. Both fell short of the ordinary restart's 12 completions. The older labels also missed the 22k non-walking LAFAN minimum. Neither was eligible for ranking or distillation. These are teacher results. The common SONIC controller remains unchanged.
+
+From 22k to 24k the older labels gained ten walk completions and lost two. The newer labels gained nine and lost two. On the second sprint window, the counts went from zero to six with the older labels and from six to one with the newer labels. These six conditions share one motion window. Neither variant finished the first window. The [W&B comparison](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-teacher-anchor-audit-20270103) includes the individual gains, losses and failure reasons in `motion-review.json`.
+
+### Checking whether adjacent policies preserve the same skills
+
+The following CPU check runs each policy in the SDK. It uses an equal-weight mean of the previous and current raw actor networks within each training run. The 22k evaluation uses 20k and 22k. The 24k evaluation uses 22k and 24k. Each mean is for inference only. The command checks the original checkpoint hashes, update counts and action interface and writes to a fresh directory outside the training runs.
+
+```bash
+MEANS=/scratch/pm01-teacher-means
+compare_means() {
+  python -m pm01.compare_averages --pipeline "$PIPE" --control "$PAIR/control" \
+    --walk-delay "$FACTORS/walk_delay" --anchors "$ANCHORS" --out "$MEANS" --workers 2 "$@"
+}
+compare_means --prepare-only
+compare_means
+compare_means --verify-only
+```
+
+This makes eight new SDK evaluations of 612 cases across the four restart histories. The last command verifies saved reports without running simulations. A started evaluation with a missing report requires investigation. The primary comparison retains the original thresholds and the ordinary restart as the reference at both late updates. The matched comparison against the averaged restart is diagnostic. Neither comparison changes the integrated pipeline or promotes a policy automatically.
