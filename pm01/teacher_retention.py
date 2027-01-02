@@ -9,6 +9,8 @@ import torch
 from pm01.learning import StageCallback, Trainer
 from pm01.paths import DATA, digest, read, write
 
+ANCHOR_UPDATES = {"anchor18": 18000, "anchor20": 20000}
+
 
 def motion_groups(manifest, names, device):
     rows = [row for row in manifest["clips"] if row["split"] == "train"]
@@ -22,6 +24,20 @@ def motion_groups(manifest, names, device):
 
 
 class RetentionTrainer(Trainer):
+    def _load_anchor(self, inputs):
+        path = self.out / "anchor.pt"
+        if not path.is_file() or path.is_symlink():
+            raise ValueError("Expected a local anchor.pt checkpoint")
+        anchor_sha = digest(path)
+        if anchor_sha != inputs.get("anchor") or (anchor_sha == self.parent_sha) != (self.arm == "anchor20"):
+            raise ValueError("Anchor checkpoint does not match the declared SHA or restart relationship")
+        checkpoint = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+        updates = ANCHOR_UPDATES[self.arm]
+        if inputs.get("anchor_updates") != updates or checkpoint.get("updates") != updates:
+            raise ValueError(f"Expected a {updates}-update retention anchor")
+        self.anchor_metadata = dict(anchor=anchor_sha, anchor_updates=updates)
+        return checkpoint
+
     def create_optimizer(self):
         if self.optimizer is None:
             self.out = Path(os.environ["PM01_STAGE_DIR"])
@@ -30,11 +46,11 @@ class RetentionTrainer(Trainer):
             self.arm = inputs.get("arm", "retain" if self.retention_weight else "control")
             if (
                 os.environ["PM01_STAGE"] != "teacher"
-                or self.arm not in ("control", "retain", "delay", "walk", "walk_delay")
+                or self.arm not in ("control", "retain", "delay", "walk", "walk_delay", *ANCHOR_UPDATES)
                 or self.retention_weight != (0.0 if self.arm == "control" else 0.1)
             ):
                 raise ValueError("Expected a teacher trial with the declared arm's retention weight")
-            self.balance_delay = self.arm in ("delay", "walk_delay")
+            self.balance_delay = self.arm in ("delay", "walk_delay", *ANCHOR_UPDATES)
             self.walk_only = self.arm in ("walk", "walk_delay")
             initial = self.out / "initial.pt"
             self.parent_sha = digest(initial)
@@ -46,8 +62,12 @@ class RetentionTrainer(Trainer):
                 raise ValueError("Retention must start fresh from the declared parent")
             checkpoint = torch.load(initial, map_location="cpu", weights_only=True, mmap=True)
             self.parent_updates = checkpoint["updates"]
-            if self.parent_updates != 18000 or inputs["parent_updates"] != self.parent_updates:
-                raise ValueError("Expected the 18000-update direct teacher")
+            expected_parent = 20000 if self.arm in ANCHOR_UPDATES else 18000
+            if self.parent_updates != expected_parent or inputs["parent_updates"] != self.parent_updates:
+                raise ValueError(f"Expected the {expected_parent}-update teacher restart")
+            self.anchor_metadata = {}
+            if self.arm in ANCHOR_UPDATES:
+                checkpoint = self._load_anchor(inputs)
             self.parent = copy.deepcopy(self.model.policy).eval().requires_grad_(False)
             self.parent.load_state_dict(checkpoint["policy"], strict=True)
             self.groups = None
@@ -58,7 +78,7 @@ class RetentionTrainer(Trainer):
         if self.groups is None:
             (stage,) = (cb for cb in self.callback_handler.callbacks if isinstance(cb, StageCallback))
             if stage.offset != self.parent_updates:
-                raise ValueError("The PPO restart does not match the retention teacher")
+                raise ValueError("The PPO restart does not match the declared parent")
             self.delay = stage.delay
             command = self.env.motion_command
             self.groups = motion_groups(
@@ -180,6 +200,7 @@ class RetentionTrainer(Trainer):
                     parent=self.parent_sha,
                     arm=self.arm,
                     retention_weight=self.retention_weight,
+                    **self.anchor_metadata,
                     **self.counts,
                 ),
             )

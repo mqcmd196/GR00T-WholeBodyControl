@@ -17,7 +17,8 @@ ORIGINAL_TARGET = 48000
 KEEP_EVERY = 2000
 SAVE_EVERY = 100
 CANDIDATES = ("retain", "delay", "walk", "walk_delay")
-WEIGHTS = {"control": 0.0, **dict.fromkeys(CANDIDATES, 0.1)}
+ANCHORS = ("anchor18", "anchor20")
+WEIGHTS = {"control": 0.0, **dict.fromkeys((*CANDIDATES, *ANCHORS), 0.1)}
 
 
 def verify_state(path, step):
@@ -103,8 +104,27 @@ def verify_pipeline(root, parent):
     )
 
 
-def trial_inputs(parent, arm, target, project):
+def verify_anchor_parent(pipeline, walk_delay, project):
+    """Verify the 18k source and the complete walk_delay branch before using its 20k checkpoint."""
+    from pm01.compare_retention import verify_restart
+    from pm01.pipeline import digest
+
+    origin = verify_pipeline(pipeline, 18000)
+    hashes = verify_restart(walk_delay, trial_inputs(origin, "walk_delay", 24000, project))
     return dict(
+        origin,
+        parent=hashes["20000"],
+        parent_updates=20000,
+        origin_18k=origin["parent"],
+        walk_delay_plan_sha256=digest(walk_delay / "continuation.json"),
+        walk_delay_complete_sha256=digest(walk_delay / "complete.json"),
+    )
+
+
+def trial_inputs(parent, arm, target, project):
+    expected = 20000 if arm in ANCHORS else 18000
+    require(parent["parent_updates"] == expected, f"Expected a {expected}-update parent for {arm}")
+    inputs = dict(
         **parent,
         arm=arm,
         retention_weight=WEIGHTS[arm],
@@ -113,6 +133,12 @@ def trial_inputs(parent, arm, target, project):
         keep_every=KEEP_EVERY,
         project=project,
     )
+    if arm in ANCHORS:
+        inputs.update(
+            anchor=parent["origin_18k"] if arm == "anchor18" else parent["parent"],
+            anchor_updates=18000 if arm == "anchor18" else 20000,
+        )
+    return inputs
 
 
 def trial_config(work, inputs, group):
@@ -156,8 +182,17 @@ def trial(args):
         and not any(out.glob("update-*.pt")),
         "Trial already started; retries are disabled",
     )
-    parent = verify_pipeline(args.pipeline, args.parent)
+    if args.arm in ANCHORS:
+        parent = verify_anchor_parent(args.pipeline, args.walk_delay, args.project)
+        source = args.walk_delay / "update-20000.pt"
+    else:
+        parent = verify_pipeline(args.pipeline, args.parent)
+        source = work / f"teacher/update-{args.parent}.pt"
     inputs = trial_inputs(parent, args.arm, args.target, args.project)
+    copies = {"initial.pt": (source, inputs["parent"]), "last.pt": (source, inputs["parent"])}
+    if args.arm in ANCHORS:
+        anchor = work / "teacher/update-18000.pt" if args.arm == "anchor18" else source
+        copies["anchor.pt"] = (anchor, inputs["anchor"])
     config = out / "train.yaml"
     if plan.exists():
         record = read(plan)
@@ -168,12 +203,14 @@ def trial(args):
         require(not any(path.name != ".lock" for path in out.iterdir()), "Expected an empty trial directory")
         group = f"pm01-{args.arm}-{uuid.uuid4().hex[:12]}"
         config.write_text(trial_config(work, inputs, group))
-        source = work / f"teacher/update-{args.parent}.pt"
-        for name in ("initial.pt", "last.pt"):
-            shutil.copyfile(source, out / name)
-    for name in ("initial.pt", "last.pt"):
+        for name, (checkpoint, _) in copies.items():
+            shutil.copyfile(checkpoint, out / name)
+    for name, (_, expected) in copies.items():
         path = out / name
-        require(path.is_file() and not path.is_symlink() and digest(path) == inputs["parent"], f"Changed {name}")
+        require(
+            path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1 and digest(path) == expected,
+            f"Changed {name}",
+        )
     if not plan.exists():
         write(plan, dict(inputs=inputs, group=group))
     if args.prepare_only:
@@ -221,7 +258,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pipeline", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--parent", type=int, choices=(18000,), required=True, help="Numbered teacher checkpoint")
+    parser.add_argument("--parent", type=int, choices=(18000, 20000), required=True, help="Teacher update count")
+    parser.add_argument("--walk-delay", type=Path, help="Completed walk_delay trial for the 20000-update restart")
     parser.add_argument("--target", type=int, choices=(24000,), required=True, help="Cumulative update target")
     parser.add_argument("--arm", choices=WEIGHTS, required=True)
     parser.add_argument("--project", default="GEAR_SONIC_PM01_EDU")
@@ -230,6 +268,14 @@ def main():
     )
     args = parser.parse_args()
     args.pipeline, args.out = args.pipeline.resolve(), args.out.resolve()
+    if args.arm in ANCHORS:
+        if args.parent != 20000 or args.walk_delay is None:
+            parser.error("anchor18 and anchor20 require --parent 20000 and --walk-delay")
+        args.walk_delay = args.walk_delay.resolve()
+        if args.out.is_relative_to(args.walk_delay) or args.walk_delay.is_relative_to(args.out):
+            parser.error("--out and --walk-delay must be separate directories")
+    elif args.parent != 18000 or args.walk_delay is not None:
+        parser.error("The original arms require --parent 18000 without --walk-delay")
     if args.out.is_relative_to(args.pipeline) or args.pipeline.is_relative_to(args.out):
         parser.error("--out and --pipeline must be separate directories")
     os.environ["PM01_WORK"] = str(args.pipeline / "direct")

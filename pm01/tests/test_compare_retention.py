@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from pm01 import retention_trial
-from pm01.compare_retention import compare, main, rank_eligible, review
+from pm01.compare_retention import compare, main, rank_eligible, review, review_factors
 from pm01.pipeline import CONFIG, digest, read
 from pm01.tests.test_pipeline import report
 from pm01.tests.test_retention_trial import build_pipeline, save_checkpoint
@@ -58,7 +58,7 @@ def test_retention_must_pass_unchanged_gate_and_use_matching_validation():
         compare(*args)
 
 
-def restarts(tmp_path, monkeypatch, arm):
+def restarts(tmp_path, monkeypatch, arm, *, factors=None):
     clips, original, control, candidate = comparison()
     root, launch = build_pipeline(tmp_path, monkeypatch, clips=clips, original=original)
     from pm01.paths import write
@@ -66,11 +66,16 @@ def restarts(tmp_path, monkeypatch, arm):
     def train(command, *, env, **kwargs):
         folder = Path(env["PM01_STAGE_DIR"])
         spec = read(folder / "continuation.json")["inputs"]
-        reports = control if spec["arm"] == "control" else candidate
+        name = spec["arm"]
+        reports = control if name == "control" else candidate.copy()
+        if factors is not None and name == "delay":
+            reports[22000] = report(bones=330, walk=44, walk40=11, daily=21, seconds=8)
+        if factors is not None and name == "walk":
+            reports[24000] = report(bones=325, walk=44, walk40=13, daily=18, seconds=8)
         for step, row in reports.items():
             path = folder / f"update-{step}.pt"
-            save_checkpoint(path, step, weight=2 if reports is control else 3)
-            row.update(teacher_sha256=digest(path), library_sha256=spec["prepared"]["data/validation.pkl"])
+            save_checkpoint(path, step, weight=name)
+            row = dict(row, teacher_sha256=digest(path), library_sha256=spec["prepared"]["data/validation.pkl"])
             write(folder / f"sdk-{step}.json", row)
         shutil.copyfile(folder / "update-24000.pt", folder / "last.pt")
         write(folder / "complete.json", dict(updates=24000))
@@ -85,6 +90,9 @@ def restarts(tmp_path, monkeypatch, arm):
             for step, sha in complete.pop("checkpoints_sha256").items():
                 write(folder / f"check-{step}.json", dict(weights=dict(update=int(step), sha256=sha)))
             write(folder / "complete.json", complete)
+    if factors is not None:
+        for name in ("delay", "walk", "walk_delay"):
+            launch(name, prepare=False, out=factors / name)
     return root, tmp_path / "control", tmp_path / arm
 
 
@@ -173,3 +181,77 @@ def test_factor_order_rejects_incomplete_or_mismatched_controls():
     rows["walk"]["metrics"]["control"][22000]["total"] += 1
     with pytest.raises(ValueError, match="validation baselines"):
         rank_eligible(rows)
+
+
+@pytest.fixture
+def experiment(tmp_path, monkeypatch):
+    factors = tmp_path / "factors"
+    root, control, retain = restarts(tmp_path, monkeypatch, "retain", factors=factors)
+    parent = digest(root / "direct/teacher/update-18000.pt")
+
+    def exposure(folder, arm, parent_sha):
+        assert folder == factors / arm and parent_sha == parent
+        return {"arm": arm}
+
+    monkeypatch.setattr("pm01.retention_exposure.audit_exposure", exposure)
+    return root, control, retain, factors
+
+
+def test_factor_cli_replays_raw_trials_and_refuses_overwrite(experiment, tmp_path, monkeypatch):
+    root, control, retain, factors = experiment
+    output = tmp_path / "audit.json"
+    (factors / "verified.json").write_text('{"eligible":["delay"],"candidate":"delay"}')
+    (retain.parent / "verified.json").write_text('{"supports_followup":false}')
+    args = ["compare", "--pipeline", str(root), "--control", str(control), "--retain", str(retain)]
+    monkeypatch.setattr(sys, "argv", [*args, "--factors", str(factors), "--out", str(output)])
+    main()
+    result = read(output)
+    assert result["retain"] == json.loads(json.dumps(review(root, control, retain)))
+    assert result["retain"]["supports_followup"]
+    assert result["eligible"] == ["walk_delay"] and result["candidate"] == "walk_delay"
+    assert not result["automatic_promotion"] and not result["independent_test_used"]
+    comparisons = result["comparison"]
+    assert comparisons["delay"]["teacher_gates"]["delay"]["continue_teacher"]
+    assert not comparisons["delay"]["retention_checks"]["walk40"]
+    assert not comparisons["walk"]["teacher_gates"]["walk"]["continue_teacher"]
+    assert all(comparisons["walk"]["retention_checks"].values())
+    for arm in ("delay", "walk", "walk_delay"):
+        assert comparisons[arm]["metrics"]["control"] == result["retain"]["metrics"]["control"]
+        assert result["exposure"][arm] == {"arm": arm}
+        for step in ("20000", "22000", "24000"):
+            change = result["changes_from_retain"][arm][step]
+            assert change["baseline_sha256"] == digest(retain / f"update-{step}.pt")
+            assert change["candidate_sha256"] == digest(factors / arm / f"update-{step}.pt")
+            if arm != "walk_delay":
+                contrast = result["other_contrasts"][f"{arm}__walk_delay"][step]
+                assert contrast["baseline_sha256"] == change["candidate_sha256"]
+                assert contrast["candidate_sha256"] == digest(factors / "walk_delay" / f"update-{step}.pt")
+    output.write_text("preserve")
+    with pytest.raises(FileExistsError):
+        main()
+    assert output.read_text() == "preserve"
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "--arm", "walk"])
+    with pytest.raises(SystemExit):
+        main()
+
+
+def test_factor_review_requires_original_pair_and_all_matching_trials(experiment):
+    root, control, retain, factors = experiment
+    for missing in (control, retain, factors / "walk_delay"):
+        with pytest.raises(ValueError, match=f"Missing {missing.name} trial"):
+            moved = missing.rename(missing.with_suffix(".away"))
+            review_factors(*experiment)
+        moved.rename(missing)
+    with pytest.raises(ValueError, match="Unmatched restart"):
+        review_factors(root, control, factors / "delay", factors)
+    shutil.copyfile(factors / "walk/sdk-22000.json", factors / "delay/sdk-22000.json")
+    with pytest.raises(ValueError, match="Changed teacher weights"):
+        review_factors(*experiment)
+
+
+def test_factor_review_rejects_nonvalidation_in_original_pair(experiment):
+    _, _, retain, _ = experiment
+    report_path = retain / "sdk-20000.json"
+    report_path.write_text(json.dumps(dict(read(report_path), independent_test_used=True)))
+    with pytest.raises(ValueError, match="standalone"):
+        review_factors(*experiment)

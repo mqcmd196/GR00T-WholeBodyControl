@@ -88,13 +88,13 @@ def build_pipeline(tmp_path, monkeypatch, *, clips=(), original=None):
         files[str(marker.relative_to(root))] = digest(marker)
         write(root / f"receipts/teacher-{end}.json", dict(files=files, audit=dict(updates=end, target=48000)))
 
-    def launch(arm, prepare=True, out=None):
+    def launch(arm, prepare=True, out=None, *, parent=18000, walk_delay=None):
         arguments = [
             "trial",
             "--pipeline",
             str(root),
             "--parent",
-            "18000",
+            str(parent),
             "--target",
             "24000",
             "--project",
@@ -104,6 +104,8 @@ def build_pipeline(tmp_path, monkeypatch, *, clips=(), original=None):
             "--out",
             str(out or tmp_path / arm),
         ]
+        if walk_delay is not None:
+            arguments.extend(["--walk-delay", str(walk_delay)])
         monkeypatch.setattr(sys, "argv", arguments + (["--prepare-only"] if prepare else []))
         trial.main()
 
@@ -191,3 +193,122 @@ def test_failed_launch_cannot_be_retried(pipeline, monkeypatch, tmp_path):
         launch("control", prepare=False)
     with pytest.raises(ValueError, match="already started"):
         launch("control", prepare=False)
+
+
+@pytest.fixture
+def completed_walk_delay(pipeline, tmp_path, monkeypatch):
+    from pm01.paths import read, write
+
+    root, launch = pipeline
+
+    def finish(command, *, env, **kwargs):
+        folder = Path(env["PM01_STAGE_DIR"])
+        spec = read(folder / "continuation.json")["inputs"]
+        assert env["PM01_TOTAL"] == "24000" and env["PM01_KEEP_EVERY"] == "2000"
+        steps = (20000, 22000, 24000) if spec["arm"] == "walk_delay" else (22000, 24000)
+        for step in steps:
+            save_checkpoint(folder / f"update-{step}.pt", step, weight=spec["arm"])
+        (folder / "last.pt").write_bytes((folder / "update-24000.pt").read_bytes())
+        write(folder / "complete.json", dict(updates=24000))
+
+    monkeypatch.setattr(trial.subprocess, "run", finish)
+    launch("walk_delay", prepare=False)
+    return root, launch, tmp_path / "walk_delay"
+
+
+def test_anchor_trials_start_at_same_walk_delay_checkpoint_with_separate_labels(completed_walk_delay, tmp_path):
+    from pm01.paths import digest, read
+
+    root, launch, walk_delay = completed_walk_delay
+    parent = trial.verify_anchor_parent(root, walk_delay, "paired")
+    start = walk_delay / "update-20000.pt"
+    original = root / "direct/teacher/update-18000.pt"
+    assert digest(start) != digest(root / "direct/teacher/update-20000.pt")
+    assert parent["walk_delay_plan_sha256"] == digest(walk_delay / "continuation.json")
+    assert parent["walk_delay_complete_sha256"] == digest(walk_delay / "complete.json")
+    specs = {}
+    for arm, anchor, step in (("anchor18", original, 18000), ("anchor20", start, 20000)):
+        launch(arm, parent=20000, walk_delay=walk_delay)
+        out = tmp_path / arm
+        spec = read(out / "continuation.json")["inputs"]
+        specs[arm] = spec
+        assert spec == trial.trial_inputs(parent, arm, 24000, "paired")
+        assert spec["arm"] == arm and spec["retention_weight"] == 0.1
+        assert spec["parent_updates"] == 20000 and spec["anchor_updates"] == step
+        assert spec["parent"] == digest(start) == digest(out / "initial.pt") == digest(out / "last.pt")
+        assert spec["anchor"] == digest(anchor) == digest(out / "anchor.pt")
+        assert not (out / "anchor.pt").samefile(anchor)
+        assert not (out / "anchor.pt").samefile(out / "initial.pt")
+        assert not (out / "anchor.pt").samefile(out / "last.pt")
+        cfg = OmegaConf.load(out / "train.yaml")
+        assert cfg.algo.config.num_learning_iterations == cfg.algo.trl.num_total_batches == 4000
+        launch(arm, parent=20000, walk_delay=walk_delay, prepare=False)
+        complete = read(out / "complete.json")
+        assert complete["updates"] == 24000
+        assert complete["checkpoints_sha256"] == {
+            str(end): digest(out / f"update-{end}.pt") for end in (22000, 24000)
+        }
+        assert digest(out / "anchor.pt") == spec["anchor"]
+        with pytest.raises(ValueError, match="already started"):
+            launch(arm, parent=20000, walk_delay=walk_delay, prepare=False)
+    assert {key for key in specs["anchor18"] if specs["anchor18"][key] != specs["anchor20"][key]} == {
+        "arm",
+        "anchor",
+        "anchor_updates",
+    }
+
+
+def test_anchor_trials_recheck_all_source_milestones_and_plan(completed_walk_delay, tmp_path):
+    from pm01.paths import read, write
+
+    root, launch, walk_delay = completed_walk_delay
+    for step in (20000, 22000, 24000):
+        path = walk_delay / f"update-{step}.pt"
+        original = path.read_bytes()
+        save_checkpoint(path, step, weight="changed")
+        with pytest.raises(ValueError, match="Changed trial checkpoints"):
+            launch("anchor18", parent=20000, walk_delay=walk_delay)
+        path.write_bytes(original)
+    plan = walk_delay / "continuation.json"
+    write(plan, dict(read(plan), group="other"))
+    with pytest.raises(ValueError, match="Changed trial plan"):
+        launch("anchor20", parent=20000, walk_delay=walk_delay)
+    assert not (tmp_path / "anchor20/continuation.json").exists()
+    with (root / "direct/teacher/update-18000.pt").open("ab") as stream:
+        stream.write(b"changed")
+    with pytest.raises(ValueError, match="Changed artifact"):
+        launch("anchor20", parent=20000, walk_delay=walk_delay)
+
+
+def test_prepared_anchor_cannot_change_or_share_resume_file(completed_walk_delay, tmp_path):
+    _, launch, walk_delay = completed_walk_delay
+    launch("anchor20", parent=20000, walk_delay=walk_delay)
+    out = tmp_path / "anchor20"
+    for name in ("initial.pt", "last.pt", "anchor.pt"):
+        path = out / name
+        original = path.read_bytes()
+        path.write_bytes(b"changed")
+        with pytest.raises(ValueError, match=f"Changed {name}"):
+            launch("anchor20", parent=20000, walk_delay=walk_delay, prepare=False)
+        path.write_bytes(original)
+    (out / "anchor.pt").unlink()
+    (out / "anchor.pt").hardlink_to(out / "last.pt")
+    with pytest.raises(ValueError, match="Changed"):
+        launch("anchor20", parent=20000, walk_delay=walk_delay, prepare=False)
+    assert not (out / ".started").exists()
+
+
+def test_anchor_arguments_require_distinct_destination_and_matched_start(pipeline, tmp_path):
+    _, launch = pipeline
+    source = tmp_path / "walk_delay"
+    for arm, parent, folder, out in (
+        ("anchor18", 18000, source, None),
+        ("anchor20", 20000, None, None),
+        ("control", 20000, source, None),
+        ("retain", 18000, source, None),
+        ("anchor18", 20000, source, source / "child"),
+        ("anchor20", 20000, source, source),
+    ):
+        with pytest.raises(SystemExit):
+            launch(arm, parent=parent, walk_delay=folder, out=out)
+    assert not source.exists()

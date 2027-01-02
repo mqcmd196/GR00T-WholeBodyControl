@@ -1,6 +1,6 @@
-# PM01 EDU simulation integration check · 29–30 December 2026
+# PM01 EDU simulation integration and regression checks
 
-**Keep 400798/500 for the integrated demo.** The December 29 reproduction stopped at the second teacher check. It produced no new SONIC student. The December 23 student improved some daily activities and retained four-direction walking with braking. It lost 52 completions overall, struggled to start one walk and failed every uncalibrated 30-second run. All comparisons below use simulation and development or validation inputs. No independent test, physical headset or robot was used.
+**Keep 400798/500 for the integrated demo.** None of the [January 3 teacher comparisons](#january-3-results) passed both gates. The December 29 reproduction stopped at the second teacher check. It produced no new SONIC student. The December 23 student improved some daily activities and retained four-direction walking with braking. It lost 52 completions overall, struggled to start one walk and failed every uncalibrated 30-second run. All comparisons below use simulation and development or validation inputs. No independent test, physical headset or robot was used.
 
 ## What ran from an empty directory
 
@@ -200,23 +200,65 @@ Use the same preparation, training and CPU evaluation commands above with one fr
 
 The six `{walk,other}_{0,20,40}ms` groups in each retention receipt track valid frames across PPO epochs, the sum of normalized squared errors before gradient masking and the sum of applied weights before the 0.1 coefficient. Rollout frame counters count each control step once. Each new completion receipt binds the plan and all three numbered checkpoints to their digests. Legacy control and retention runs require the corresponding per-checkpoint verification records.
 
-After all SDK reports are available, compare every arm to the same restart and apply the original two gates.
+After all SDK reports are available, rebuild the three comparisons and the original pair from the raw cases. Set `FACTORS` to the directory containing `delay/`, `walk/` and `walk_delay/`. The command checks the same validation inputs, initial weights, plans, checkpoint digests and all 61 training receipts per new arm. It records both cumulative exposure and nonoverlapping 2,000-update intervals. Use a new output file.
 
 ```bash
-for arm in delay walk walk_delay; do
-  python -m pm01.compare_retention --pipeline "$PIPE" --control "$PAIR/control" \
-    --arm "$arm" --retain "$PAIR/$arm" --out "$PAIR/$arm-comparison.json"
-done
-python - "$PAIR" <<'PY'
-import json
-import sys
-from pathlib import Path
-from pm01.compare_retention import rank_eligible
-
-rows = {a: json.loads((Path(sys.argv[1]) / f"{a}-comparison.json").read_text())
-        for a in ("delay", "walk", "walk_delay")}
-print(rank_eligible(rows))
-PY
+FACTORS=/scratch/pm01-retention-factors
+python -m pm01.compare_retention --pipeline "$PIPE" --control "$PAIR/control" \
+  --retain "$PAIR/retain" --factors "$FACTORS" --out "$FACTORS/summary.json"
 ```
 
 Only eligible candidates enter the ranking. Compare the lower of the 22k and 24k counts for total completions, then for walking at 40 ms, then for daily motions. Use summed mean duration next and break exact ties in the order `delay`, `walk`, `walk_delay`. An empty list ends this comparison. The ranking never launches a student or promotes a model.
+
+### January 3 results
+
+The [W&B audit and paired changes](https://wandb.ai/obinata-the-university-of-tokyo/GEAR_SONIC_PM01_EDU/runs/pm01-teacher-retention-factors-audit-20270103) cover 12 runs, 18,000 training updates across three arms and nine 612-condition evaluations. All three jobs finished and released their GPUs after a combined 34,857 GB200 seconds. No candidate qualified. These are direct teacher measurements only. The ordinary SONIC, explicit knee command and dedicated floor recovery weights were unchanged.
+
+Each triple lists 20k, 22k and 24k in order. Daily includes the non-walking LAFAN motions, including sprints. Gates in the last column are the original teacher decision and the two late comparisons against the unregularized restart.
+
+| Teacher | All / 612 | Mean seconds | Walk / 96 | Walk 40 ms / 32 | Daily / 84 | BONES / 432 | Original, late |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Uninterrupted | 373, 368, 354 | 7.659, 7.693, 7.641 | 38, 43, 37 | 6, 13, 11 | 16, 18, 10 | 319, 307, 307 | Fail, reference |
+| Restart | 375, 371, 371 | 7.553, 7.709, 7.676 | 42, 37, 35 | 14, 12, 9 | 14, 22, 18 | 319, 312, 318 | Fail, control |
+| Retain | 384, 375, 391 | 7.774, 7.615, 7.831 | 48, 48, 44 | 16, 16, 10 | 18, 20, 16 | 318, 307, 331 | Fail, fail |
+| Delay | 358, 380, 388 | 7.642, 7.671, 7.812 | 36, 41, 48 | 11, 13, 16 | 18, 17, 21 | 304, 322, 319 | Pass, fail |
+| Walk | 367, 372, 382 | 7.652, 7.668, 7.711 | 43, 45, 46 | 11, 13, 14 | 21, 21, 18 | 303, 306, 318 | Fail, fail |
+| Walk and delay | 372, 389, 379 | 7.659, 7.886, 7.737 | 48, 38, 45 | 16, 10, 15 | 22, 24, 19 | 302, 327, 315 | Pass, fail |
+
+At 22k, delay finished five fewer daily cases than the restart. Walk finished one fewer, then missed the original daily minimum at 24k. Walk and delay lost four 40 ms walking cases and gained two at 22k. All four losses had succeeded at 20k and succeeded again at 24k. Its 24k daily total concealed the loss of all six previously successful conditions for one sprint. These are different starts or simulator settings on a small number of recordings.
+
+Each arm used 147,456,000 control frames. The six groups below exclude BONES. The first number is the actual frame count divided by one million, the second is mean normalized action error and the third is applied weight as a percentage of all minibatches before the 0.1 coefficient. Masked actions still contribute error measurements. Summing counts across the five PPO epochs gives five times the control frame counts.
+
+| Training group | Delay | Walk | Walk and delay |
+| --- | ---: | ---: | ---: |
+| Walk, 0 ms | 24.775 / 0.0916 / 20.81% | 24.668 / 0.1224 / 32.98% | 24.628 / 0.1234 / 20.71% |
+| Walk, 20 ms | 14.098 / 0.0926 / 20.78% | 14.082 / 0.1261 / 18.82% | 14.034 / 0.1252 / 20.74% |
+| Walk, 40 ms | 7.747 / 0.0969 / 20.44% | 7.677 / 0.1350 / 10.26% | 7.804 / 0.1318 / 20.45% |
+| Other, 0 ms | 14.917 / 0.1060 / 12.53% | 14.895 / 0.2952 / 0% | 15.000 / 0.2772 / 0% |
+| Other, 20 ms | 8.509 / 0.1054 / 12.55% | 8.595 / 0.2874 / 0% | 8.519 / 0.2704 / 0% |
+| Other, 40 ms | 4.880 / 0.1069 / 12.89% | 4.889 / 0.2665 / 0% | 4.909 / 0.2557 / 0% |
+
+### Comparing older and newly acquired actions
+
+The original 18k teacher completed none of the six sprint conditions. The 20k walk-and-delay teacher completed all six and 48 walking conditions. This motivates a separate experiment on preserving skills learned after 18k. Choosing that starting checkpoint was informed by validation. It remains an exploratory restart, with no change to the failed decisions above.
+
+Both trials restore the same 20k policy, critic, Adam state and scheduler. Both use the same delay-balanced 0.1 penalty across all training LAFAN clips. The only intended change is the frozen policy that supplies the desired actions. `anchor18` uses the earlier 18k policy and `anchor20` uses the 20k policy. Neither uses validation motions for optimization. BONES still contributes only to PPO.
+
+```bash
+set -e
+ANCHORS=/scratch/pm01-retention-anchors
+mkdir -p "$ANCHORS"
+for arm in anchor18 anchor20; do
+  python -m pm01.retention_trial --pipeline "$PIPE" --out "$ANCHORS/$arm" \
+    --parent 20000 --target 24000 --arm "$arm" --walk-delay "$FACTORS/walk_delay" --prepare-only
+done
+```
+
+Run the same command without `--prepare-only` in a separate GPU allocation for each arm, for 4,000 updates each. On CPU evaluate each new teacher at 22k and 24k using the SDK command above, with `$ANCHORS` in place of `$PAIR`. The 20k results come directly from the shared starting checkpoint. Then run the following command.
+
+```bash
+python -m pm01.compare_anchors --pipeline "$PIPE" --control "$PAIR/control" \
+  --walk-delay "$FACTORS/walk_delay" --anchors "$ANCHORS" --out "$ANCHORS/summary.json"
+```
+
+The report separates the two labels from the comparison with uninterrupted walk-and-delay training. It verifies all 41 training receipts per arm. Eligibility still requires the original teacher gate and both late comparisons with the original restart. The same ranking applies, with `anchor18` first on an exact tie. The shared 20k result cannot qualify either trial.

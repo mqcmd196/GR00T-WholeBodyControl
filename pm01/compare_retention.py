@@ -1,20 +1,21 @@
-"""Compare two matched restarts without changing the original teacher decision or selecting a student."""
+"""Replay one matched teacher restart comparison or the entire retention experiment on validation."""
 
 import argparse
 import json
 from pathlib import Path
 
 from pm01.pipeline import digest, measurements, read, teacher_decision
-from pm01.retention_trial import CANDIDATES, trial_inputs, verify_pipeline, verify_state
+from pm01.retention_trial import ANCHORS, CANDIDATES, trial_inputs, verify_pipeline, verify_state
 from pm01.verify_recipe import require
 from pm01.verify_teacher_segment import paired_changes
 
 STEPS = (20000, 22000, 24000)
+FACTORS = ("delay", "walk", "walk_delay")
 
 
 def compare(clips, original, control, retain, *, arm="retain"):
     """Keep the uninterrupted reference separate from the matched restart control."""
-    require(arm in CANDIDATES, "Unknown candidate arm")
+    require(arm in (*CANDIDATES, *ANCHORS), "Unknown candidate arm")
     require(set(original) == {12000, 18000, *STEPS}, "Missing original teacher reports")
     require(set(control) == set(retain) == set(STEPS), "Both trials require the same three reports")
     series = {"original": original, "control": control, arm: retain}
@@ -48,14 +49,17 @@ def compare(clips, original, control, retain, *, arm="retain"):
 
 def rank_eligible(results):
     """Rank the three factor trials after applying both gates, using the same restart control."""
-    arms = ("delay", "walk", "walk_delay")
-    require(set(results) == set(arms), "Expected all three factor trials")
+    require(set(results) == set(FACTORS), "Expected all three factor trials")
+    return _rank(results, FACTORS)
+
+
+def _rank(results, arms):
     scores = {}
     for arm in arms:
         row = results[arm]
         require(
             not row["independent_test_used"]
-            and all(row["metrics"][key] == results["delay"]["metrics"][key] for key in ("original", "control")),
+            and all(row["metrics"][key] == results[arms[0]]["metrics"][key] for key in ("original", "control")),
             "Expected the same validation baselines",
         )
         eligible = row["teacher_gates"][arm]["continue_teacher"] and all(row["retention_checks"].values())
@@ -88,8 +92,13 @@ def verify_restart(folder, inputs):
         require(inputs["arm"] in ("control", "retain"), "Missing trial provenance")
     else:
         require(complete.get("continuation_sha256") == digest(plan), "Changed trial plan")
+    if inputs["arm"] in ANCHORS:
+        require(digest(folder / "anchor.pt") == inputs["anchor"], "Changed retention label source")
+        verify_state(folder / "anchor.pt", inputs["anchor_updates"])
     hashes = {}
     for step in STEPS:
+        if step <= inputs["parent_updates"]:
+            continue
         path = folder / f"update-{step}.pt"
         verify_state(path, step)
         hashes[str(step)] = digest(path)
@@ -106,8 +115,10 @@ def verify_restart(folder, inputs):
     return hashes
 
 
-def review(pipeline, control, retain, *, arm="retain"):
-    require(arm in CANDIDATES, "Unknown candidate arm")
+def _load_trials(pipeline, control, candidates):
+    folders = {"control": control, **candidates}
+    for name, folder in folders.items():
+        require(folder.is_dir(), f"Missing {name} trial: {folder}")
     work = pipeline / "direct"
     parent = verify_pipeline(pipeline, 18000)
     prepared = parent["prepared"]
@@ -123,24 +134,68 @@ def review(pipeline, control, retain, *, arm="retain"):
         step: report(pipeline / "reports/teacher", step, digest(work / f"teacher/update-{step}.pt"))
         for step in (12000, 18000, *STEPS)
     }
-    project = read(control / "continuation.json")["inputs"]["project"]
-    runs = []
-    for folder, name in ((control, "control"), (retain, arm)):
-        hashes = verify_restart(folder, trial_inputs(parent, name, STEPS[-1], project))
-        runs.append({step: report(folder, step, hashes[str(step)]) for step in STEPS})
-    return compare(clips, original, *runs, arm=arm)
+    control_inputs = read(control / "continuation.json")["inputs"]
+    runs = {}
+    for name, folder in folders.items():
+        hashes = verify_restart(folder, trial_inputs(parent, name, STEPS[-1], control_inputs["project"]))
+        runs[name] = {step: report(folder, step, hashes[str(step)]) for step in STEPS}
+    return clips, original, runs, control_inputs["parent"]
+
+
+def review(pipeline, control, retain, *, arm="retain"):
+    require(arm in CANDIDATES, "Unknown candidate arm")
+    clips, original, runs, _ = _load_trials(pipeline, control, {arm: retain})
+    return compare(clips, original, runs["control"], runs[arm], arm=arm)
+
+
+def review_factors(pipeline, control, retain, factors):
+    """Replay the original pair and rank only the three factor trials against the shared control."""
+    from pm01.retention_exposure import audit_exposure
+
+    folders = {"retain": retain, **{arm: factors / arm for arm in FACTORS}}
+    clips, original, runs, parent_sha = _load_trials(pipeline, control, folders)
+
+    def contrast(before, after):
+        return {step: paired_changes(clips, runs[before][step], runs[after][step]) for step in STEPS}
+
+    baseline = compare(clips, original, runs["control"], runs["retain"])
+    results = {arm: compare(clips, original, runs["control"], runs[arm], arm=arm) for arm in FACTORS}
+    exposure = {arm: audit_exposure(folders[arm], arm, parent_sha) for arm in FACTORS}
+    eligible = rank_eligible(results)
+    return dict(
+        retain=baseline,
+        comparison=results,
+        exposure=exposure,
+        changes_from_retain={arm: contrast("retain", arm) for arm in FACTORS},
+        other_contrasts={f"{arm}__walk_delay": contrast(arm, "walk_delay") for arm in ("delay", "walk")},
+        eligible=eligible,
+        candidate=eligible[0] if eligible else None,
+        automatic_promotion=False,
+        independent_test_used=False,
+    )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("pipeline", "control", "retain", "out"):
         parser.add_argument("--" + key, required=True, type=Path)
-    parser.add_argument("--arm", choices=CANDIDATES, default="retain", help="Expected arm in --retain")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--arm", choices=CANDIDATES, default="retain", help="Expected arm in --retain")
+    mode.add_argument(
+        "--factors",
+        type=Path,
+        help="Replay the original pair plus delay, walk and walk_delay under this directory",
+    )
     args = parser.parse_args()
-    result = review(args.pipeline, args.control, args.retain, arm=args.arm)
+    if args.factors is None:
+        result = review(args.pipeline, args.control, args.retain, arm=args.arm)
+        summary = ("teacher_gates", "retention_checks", "supports_followup")
+    else:
+        result = review_factors(args.pipeline, args.control, args.retain, args.factors)
+        summary = ("eligible", "candidate", "automatic_promotion")
     with args.out.open("x") as stream:
         json.dump(result, stream, indent=2, allow_nan=False)
-    print(json.dumps({k: result[k] for k in ("teacher_gates", "retention_checks", "supports_followup")}))
+    print(json.dumps({key: result[key] for key in summary}))
 
 
 if __name__ == "__main__":
