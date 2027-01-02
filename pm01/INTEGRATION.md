@@ -117,3 +117,48 @@ done
 * The [stationary get-up](README.md#run-the-dedicated-sdk-get-up-command) selects one of four SDK actors with the simulator paused at zero delay. Measured upper-body load followed by a two-second stand passed in 54/94. Seated motions accounted for 52 of those successes. Original timeline tracking passed in 0/152 across both groups. Recovery from arbitrary lying poses remains unverified.
 
 The one-command student recipe does not retrain these specialists, the native speed teacher or the research bundle's 60 ms tracker estimators. Keep the research bundle intact until a candidate passes the matching physical checks.
+
+## Checking action retention after a teacher regression
+
+The December 29 teacher finished 372 of 612 validation conditions at 18k updates. At 20k the total rose by one while 40 ms LAFAN walking fell from 13 to 6 of 32. At 24k the teacher had gained 27 completions and lost 45 relative to 18k. Tracking time rose because some unfinished trials lasted longer.
+
+A CPU replay measured 113 matched endpoints across the 18k to 24k checkpoints. For the seven late left-ankle failures on the same walk described above, median error at the matching tick rose from 10.48 to 20.48 cm between 18k and 24k. Median right-foot load over five samples fell from 29.8% of body weight to zero. This identifies a change in support during the step. It does not establish the training cause or represent seven different walks.
+
+The paired trial tests whether penalizing changes in joint commands on training motions preserves earlier skills. Both arms restore the 18k policy, critic, Adam state and scheduler. Restarting changes the simulator state, so the first arm measures that effect against the original uninterrupted trajectory. Both compute the frozen parent's actions on their own rollout states. Only the second adds the mean squared difference divided by action variance, with a weight of 0.1. It uses 41 LAFAN walks and 88 other LAFAN clips, including five standing transitions. The 5,897 BONES clips still contribute to PPO. No validation motion is included in the loss.
+
+Use the environment above and a pipeline with verified 12k and 24k receipts. The paired trial writes outside the pipeline. Run preparation on CPU. Use one fresh output directory per arm.
+
+```bash
+set -e
+PIPE=/scratch/pm01-slurm
+PAIR=/scratch/pm01-teacher-retention
+mkdir -p "$PAIR"
+for arm in control retain; do
+  python -m pm01.retention_trial --pipeline "$PIPE" --out "$PAIR/$arm" \
+    --parent 18000 --target 24000 --arm "$arm" --prepare-only
+done
+```
+
+Inside one GPU allocation per arm, set `arm` to `control` or `retain`. Each invocation performs 6,000 updates. The trial refuses to overwrite a started run. Timing and motion thresholds stay fixed.
+
+```bash
+python -m pm01.retention_trial --pipeline "$PIPE" --out "$PAIR/$arm" \
+  --parent 18000 --target 24000 --arm "$arm"
+```
+
+Evaluate each teacher independently on CPU. The original pipeline remains read-only. The SDK uses the group from the work directory's recipe. For separate W&B groups use a per-arm view of the same assets, data and preparation receipt with the group from each arm's `continuation.json`.
+
+```bash
+set -e
+for arm in control retain; do
+  for step in 20000 22000 24000; do
+    python -m pm01.teacher_validation --teacher-only --work "$PIPE/direct" \
+      --checkpoint "$PAIR/$arm/update-$step.pt" --workers 2 \
+      --out "$PAIR/$arm/sdk-$step.json"
+  done
+done
+python -m pm01.compare_retention --pipeline "$PIPE" --control "$PAIR/control" \
+  --retain "$PAIR/retain" --out "$PAIR/paired.json"
+```
+
+The original teacher gate still applies at 12k, 18k and 24k. Compared with the restarted control, the retention arm must also preserve overall, walking, 40 ms walking and daily completion counts at both 22k and 24k. The sums across those two checkpoints must increase for overall, walking and daily completions individually. Passing supports further evaluation. It does not select a new SONIC student, modify the original pipeline or submit further work.
